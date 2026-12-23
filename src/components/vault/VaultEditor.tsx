@@ -3,11 +3,12 @@ import type { FormEvent, ReactNode } from 'react';
 import { Eye, EyeOff, Star, WandSparkles } from 'lucide-react';
 import { generateVaultPassword, needsPassword, VAULT_ITEM_KINDS } from '../../lib/passwordVault';
 import type { VaultEntry, VaultItemKind } from '../../lib/passwordVault';
+import { siteName } from '../../lib/vaultSites';
 import { isValidTotp } from '../../lib/totp';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { cn } from '../../lib/cn';
-import { inputClass, KIND_ICON, KIND_LABEL, kindOf, labelClass, siteName, StrengthMeter, SUGGESTED_CATEGORIES } from './VaultParts';
+import { inputClass, KIND_ICON, KIND_LABEL, kindOf, labelClass, StrengthMeter, SUGGESTED_CATEGORIES } from './VaultParts';
 
 interface Props {
   entry: VaultEntry;

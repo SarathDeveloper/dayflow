@@ -12,6 +12,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { isNativeAndroid } from '../lib/platform';
 import { pullStart } from '../lib/cloudRecords';
+import { addAutofillSaves } from '../lib/autofillSaves';
+import type { AutofillSave } from '../lib/autofillSaves';
+import { isAccountHeader, openAccountVault } from '../lib/passwordVault';
 import {
   adoptRemoteVault, advanceVaultCursor, markVaultPushed, mergeRemoteRows, parseStoredVault, remoteHeader,
   serializeVault, VAULT_COLLECTION, VAULT_HEADER_ROW, vaultIdsToDownload, vaultPushRows,
@@ -26,6 +29,19 @@ interface PasswordVaultPlugin {
   setScreenProtected(options: { enabled: boolean }): Promise<void>;
   copySecret(options: { text: string }): Promise<void>;
   exportBackup(options: { contents: string; filename: string }): Promise<{ saved: boolean }>;
+  autofillStatus(): Promise<AutofillStatus>;
+  openAutofillSettings(): Promise<void>;
+  openChromeAutofillSettings(): Promise<void>;
+  readAutofillSaves(): Promise<{ items: AutofillSave[] }>;
+  removeAutofillSaves(options: { ids: string[] }): Promise<void>;
+}
+
+export interface AutofillStatus {
+  supported: boolean;
+  /** Dayflow is the phone's autofill service. */
+  enabled: boolean;
+  /** Whether Chrome hands its forms to that service. "unknown": no Chrome, or an older one. */
+  chrome: 'on' | 'off' | 'unknown';
 }
 
 export const PasswordVault = registerPlugin<PasswordVaultPlugin>('PasswordVault');
@@ -124,6 +140,44 @@ export async function exportVaultBackup(contents: string, filename: string): Pro
 }
 
 // ---------------------------------------------------------------------------
+// Android autofill
+// ---------------------------------------------------------------------------
+
+/** Null on the website and in app versions without autofill. */
+export async function autofillStatus(): Promise<AutofillStatus | null> {
+  if (!hasNativePasswordVault()) return null;
+  try {
+    return await PasswordVault.autofillStatus();
+  } catch {
+    return null;
+  }
+}
+
+/** Logins autofill saved that are not in the vault yet. */
+async function readAutofillSaves(): Promise<AutofillSave[]> {
+  if (!hasNativePasswordVault()) return [];
+  try {
+    return (await PasswordVault.readAutofillSaves()).items;
+  } catch {
+    return [];
+  }
+}
+
+/** Moves logins saved by autofill into the vault. True when it changed. */
+export async function collectAutofillSaves(): Promise<boolean> {
+  const saves = await readAutofillSaves();
+  if (!saves.length) return false;
+  const text = await readVaultStore();
+  const stored = parseStoredVault(text);
+  if (stored.kind !== 'synced' || !isAccountHeader(stored.state.header)) return false;
+  const next = await addAutofillSaves(stored.state, await openAccountVault(stored.state.header), saves, new Date().toISOString());
+  // Written first: if the app stops here, the same saves change nothing next time.
+  if (next !== stored.state) await writeVaultStore(serializeVault(next), text);
+  await PasswordVault.removeAutofillSaves({ ids: saves.map((save) => save.id) });
+  return next !== stored.state;
+}
+
+// ---------------------------------------------------------------------------
 // Sync
 // ---------------------------------------------------------------------------
 
@@ -178,14 +232,17 @@ export function syncPasswordVault(): Promise<VaultSyncResult> {
 }
 
 async function syncWithRetry(): Promise<VaultSyncResult> {
+  let collected = false;
   for (let attempt = 0; ; attempt++) {
     try {
-      return await syncOnce();
+      collected = (await collectAutofillSaves()) || collected;
+      const result = await syncOnce();
+      return { ...result, changed: result.changed || collected };
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       // The vault changed locally while the network calls ran: start over.
       if (attempt < 2 && /vault changed/i.test(message)) continue;
-      return { status: 'offline', changed: false, message };
+      return { status: 'offline', changed: collected, message };
     }
   }
 }
@@ -263,6 +320,7 @@ async function syncOnce(): Promise<VaultSyncResult> {
 export async function forgetSyncedVault(): Promise<void> {
   if (!hasPasswordVault()) return;
   await syncPasswordVault();
+  if ((await readAutofillSaves()).length) return;
   const text = await readVaultStore();
   let stored: ReturnType<typeof parseStoredVault>;
   try {

@@ -14,6 +14,7 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.print.PageRange;
 import android.print.PrintAttributes;
@@ -74,6 +75,10 @@ import java.util.regex.Pattern;
  * are written. A shared copy must outlive the share sheet (the receiving app
  * reads it later), so shared copies are deleted once older than
  * SHARED_MAX_AGE_MS, checked when the plugin loads and on every new file.
+ *
+ * Camera: Capacitor's file chooser has the camera write "Take photo" pictures,
+ * unencrypted, to the app's external Pictures folder and never deletes them. The
+ * web layer calls clearCaptures once it has read one; load() removes leftovers.
  */
 @CapacitorPlugin(name = "DocumentVault")
 public class DocumentVaultPlugin extends Plugin {
@@ -205,6 +210,27 @@ public class DocumentVaultPlugin extends Plugin {
         executor = Executors.newFixedThreadPool(2);
         executor.execute(this::clearTempDir);
         executor.execute(() -> sweepSharedDir(SHARED_MAX_AGE_MS));
+        executor.execute(this::deleteCaptures);
+    }
+
+    // -------------------------------------------------------------- Camera
+
+    @PluginMethod
+    public void clearCaptures(PluginCall call) {
+        run(call, () -> {
+            deleteCaptures();
+            call.resolve();
+        });
+    }
+
+    /** Deletes only the names Capacitor's BridgeWebChromeClient.createImageFile produces. */
+    private void deleteCaptures() {
+        File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        File[] photos = dir == null ? null : dir.listFiles((folder, name) -> name.startsWith("JPEG_") && name.endsWith(".jpg"));
+        if (photos == null) return;
+        for (File photo : photos) {
+            if (!photo.delete()) photo.deleteOnExit();
+        }
     }
 
     @Override

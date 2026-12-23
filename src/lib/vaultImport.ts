@@ -116,3 +116,19 @@ export function importPasswordCsv(text: string, makeId: () => string = () => cry
   }
   return { format: isBitwarden ? 'bitwarden' : 'chrome', entries, skipped };
 }
+
+/** Imported items that are not in the vault yet, so importing a file twice adds nothing. */
+export function newImports(existing: VaultEntry[], imported: VaultEntry[]): VaultEntry[] {
+  const fingerprint = (entry: VaultEntry) => JSON.stringify([
+    entry.kind ?? 'login', entry.website, entry.username, entry.password,
+    // Without a site or a password (notes), only the text tells items apart.
+    entry.website && entry.password ? '' : [entry.title, entry.notes],
+  ]);
+  const seen = new Set(existing.filter((entry) => !entry.trashedAt).map(fingerprint));
+  return imported.filter((entry) => {
+    const key = fingerprint(entry);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

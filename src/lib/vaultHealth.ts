@@ -1,10 +1,11 @@
 /**
- * Password health for the vault: strength of one password, and weak, reused
- * and old passwords across the vault, rolled into a 0-100 score. Pure and
- * offline: nothing here leaves the device.
+ * Password health for the vault: strength of one password, and leaked, reused,
+ * weak and old passwords across the vault. Pure and offline: leak results come
+ * from services/leakCheck.ts.
  */
 import { needsPassword } from './passwordVault';
 import type { VaultEntry } from './passwordVault';
+import type { LeakResults } from './leakCheck';
 
 export type Strength = 'weak' | 'fair' | 'strong' | 'very-strong';
 
@@ -56,9 +57,11 @@ export function passwordStrength(password: string): Strength {
 }
 
 export interface VaultHealth {
-  /** 0-100; 100 when there is nothing to check. */
-  score: number;
+  /** Passwords looked at. */
   checked: number;
+  /** Those with no leak result yet. */
+  unchecked: number;
+  leaked: string[];
   weak: string[];
   /** Ids whose password is used by another item too. */
   reused: string[];
@@ -66,11 +69,11 @@ export interface VaultHealth {
 }
 
 /** Items that hold a password and are not in the trash. */
-function checkable(entries: VaultEntry[]): VaultEntry[] {
+export function checkable(entries: VaultEntry[]): VaultEntry[] {
   return entries.filter((entry) => !entry.trashedAt && needsPassword(entry.kind) && entry.password);
 }
 
-export function vaultHealth(entries: VaultEntry[], now = Date.now()): VaultHealth {
+export function vaultHealth(entries: VaultEntry[], leaks: LeakResults = new Map(), now = Date.now()): VaultHealth {
   const items = checkable(entries);
   const byPassword = new Map<string, string[]>();
   for (const entry of items) byPassword.set(entry.password, [...(byPassword.get(entry.password) ?? []), entry.id]);
@@ -80,9 +83,15 @@ export function vaultHealth(entries: VaultEntry[], now = Date.now()): VaultHealt
     const changed = entry.passwordChangedAt ? Date.parse(entry.passwordChangedAt) : NaN;
     return Number.isFinite(changed) && now - changed > OLD_PASSWORD_DAYS * DAY_MS;
   }).map((entry) => entry.id);
-  if (items.length === 0) return { score: 100, checked: 0, weak, reused, old };
-  // Weak and reused passwords weigh most; old ones a little.
-  const penalty = (weak.length * 1 + reused.length * 0.8 + old.length * 0.3) / items.length;
-  const score = Math.max(0, Math.round(100 * (1 - Math.min(penalty, 1))));
-  return { score, checked: items.length, weak, reused, old };
+  return {
+    checked: items.length,
+    unchecked: items.filter((entry) => !leaks.has(entry.password)).length,
+    leaked: items.filter((entry) => (leaks.get(entry.password) ?? 0) > 0).map((entry) => entry.id),
+    weak, reused, old,
+  };
+}
+
+/** Passwords worth changing now, each counted once. Age alone is not a problem. */
+export function problemCount(health: VaultHealth): number {
+  return new Set([...health.leaked, ...health.reused, ...health.weak]).size;
 }

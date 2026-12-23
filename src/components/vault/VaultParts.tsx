@@ -6,6 +6,7 @@ import { passwordStrength, STRENGTH_LABEL } from '../../lib/vaultHealth';
 import type { Strength } from '../../lib/vaultHealth';
 import { totpCode } from '../../lib/totp';
 import type { VaultSyncResult } from '../../services/passwordVault';
+import { siteName } from '../../lib/vaultSites';
 import { cn } from '../../lib/cn';
 
 export const inputClass = 'w-full min-h-11 rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white';
@@ -227,31 +228,8 @@ export function SyncPill({ configured, signedIn, sync, syncedAt, syncing, onSync
   );
 }
 
-/** "accounts.google.com" from a typed website, "" if it is not a host. */
-export function siteName(website: string): string {
-  const url = openableUrl(website);
-  if (!url) return '';
-  try {
-    return new URL(url).hostname.replace(/^www\./i, '');
-  } catch {
-    return '';
-  }
-}
-
 /** Name used when a login is saved without one: the site, else the username. */
 export function fallbackTitle(entry: VaultEntry): string {
   if (kindOf(entry) !== 'login') return '';
   return siteName(entry.website) || entry.username.trim();
-}
-
-/** Adds https:// to a bare host; returns null for anything that is not http(s). */
-export function openableUrl(website: string): string | null {
-  const value = website.trim();
-  if (!value) return null;
-  try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
-  } catch {
-    return null;
-  }
 }

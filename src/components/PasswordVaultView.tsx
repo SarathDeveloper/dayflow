@@ -12,13 +12,16 @@ import {
   deleteVaultRecord, newLocalVault, parseStoredVault, putVaultRecord, replaceVaultHeader,
 } from '../lib/passwordVaultSync';
 import type { LocalVaultState, StoredVault } from '../lib/passwordVaultSync';
-import { vaultHealth } from '../lib/vaultHealth';
-import { importPasswordCsv, MAX_IMPORT_BYTES } from '../lib/vaultImport';
+import { checkable, vaultHealth } from '../lib/vaultHealth';
+import type { LeakResults } from '../lib/leakCheck';
+import { groupBySite, openableUrl } from '../lib/vaultSites';
+import { importPasswordCsv, MAX_IMPORT_BYTES, newImports } from '../lib/vaultImport';
 import {
-  copyVaultSecret, discardLocalVault, exportVaultBackup, hasNativePasswordVault, readVaultStore, saveVaultState,
+  collectAutofillSaves, copyVaultSecret, discardLocalVault, exportVaultBackup, hasNativePasswordVault, readVaultStore, saveVaultState,
   setVaultScreenProtected, syncPasswordVault,
 } from '../services/passwordVault';
 import type { VaultSyncResult } from '../services/passwordVault';
+import { checkLeakedPasswords } from '../services/leakCheck';
 import {
   disableQuickUnlock, enableQuickUnlock, quickUnlock, QuickUnlockCanceled, quickUnlockStatus,
 } from '../services/vaultQuickUnlock';
@@ -35,10 +38,13 @@ import { Card } from './ui/Card';
 import { fallbackTitle, inputClass, labelClass, SyncPill } from './vault/VaultParts';
 import { VaultEditor } from './vault/VaultEditor';
 import { VaultDetails } from './vault/VaultDetails';
-import { TRASH_DAYS, VaultHealthPanel, VaultList, VaultSettingsPanel, VaultTrashPanel } from './vault/VaultPanels';
+import { VaultCheckup } from './vault/VaultCheckup';
+import { VaultList, VaultSitePanel } from './vault/VaultList';
+import { TRASH_DAYS, VaultSettingsPanel, VaultTrashPanel } from './vault/VaultPanels';
 
 const SYNC_EVERY_MS = 60_000;
 const DAY_MS = 86_400_000;
+const NO_LEAKS: LeakResults = new Map();
 const blankEntry: VaultEntry = { id: '', title: '', website: '', username: '', password: '', notes: '' };
 
 interface Session {
@@ -47,9 +53,11 @@ interface Session {
 }
 type Screen =
   | { name: 'list' }
-  | { name: 'details'; id: string }
-  | { name: 'edit'; draft: VaultEntry; isNew: boolean; from: 'list' | 'details' }
-  | { name: 'health' }
+  | { name: 'site'; key: string }
+  /** `back` is the screen it was opened from. */
+  | { name: 'details'; id: string; back: Screen }
+  | { name: 'edit'; draft: VaultEntry; isNew: boolean; back: Screen }
+  | { name: 'checkup' }
   | { name: 'trash' }
   | { name: 'settings' };
 
@@ -103,6 +111,8 @@ export default function PasswordVaultView() {
   const [protectedScreen, setProtectedScreen] = useState(!native);
   const [session, setSession] = useState<Session | null>(null);
   const [entries, setEntries] = useState<VaultEntry[]>([]);
+  /** Leak results by password: in memory only, dropped on lock. */
+  const [leaks, setLeaks] = useState<LeakResults>(NO_LEAKS);
   const [failedCount, setFailedCount] = useState(0);
   const [screen, setScreen] = useState<Screen>({ name: 'list' });
   const [backup, setBackup] = useState<string>();
@@ -137,6 +147,7 @@ export default function PasswordVaultView() {
     epoch.current++;
     setSession(null);
     setEntries([]);
+    setLeaks(NO_LEAKS);
     setFailedCount(0);
     setScreen({ name: 'list' });
     setPassphrase('');
@@ -209,7 +220,7 @@ export default function PasswordVaultView() {
   useEffect(() => {
     if (!protectedScreen) return;
     let current = true;
-    void readStore().then(() => {
+    void collectAutofillSaves().catch(() => false).then(readStore).then(() => {
       if (current && signedIn) void runSync();
     }).catch(() => {
       if (current) setError('Could not read the vault on this device.');
@@ -406,13 +417,13 @@ export default function PasswordVaultView() {
   const submitEntry = (event: FormEvent) => {
     event.preventDefault();
     if (screen.name !== 'edit' || !session || !state) return;
-    const { draft, isNew } = screen;
+    const { draft, isNew, back } = screen;
     void run(async (isCurrent) => {
       const id = draft.id || crypto.randomUUID();
       const previous = isNew ? undefined : entries.find((item) => item.id === id);
       const clean = checkVaultEntry({ ...draft, id, title: draft.title.trim() || fallbackTitle(draft) });
       await saveItems([applyEntryEdit(previous, clean, now())], isCurrent);
-      if (isCurrent()) setScreen({ name: 'details', id });
+      if (isCurrent()) setScreen(back.name === 'details' || back.name === 'checkup' ? back : { name: 'details', id, back });
     });
   };
 
@@ -488,11 +499,20 @@ export default function PasswordVaultView() {
     void run(async (isCurrent) => {
       if (file.size > MAX_IMPORT_BYTES) throw new Error('The file is larger than 5 MB.');
       const result = importPasswordCsv(await file.text());
-      await saveItems(result.entries, isCurrent);
+      const added = newImports(entries, result.entries);
+      const known = result.entries.length - added.length;
+      if (added.length) await saveItems(added, isCurrent);
       if (isCurrent()) {
-        setNotice(`Imported ${result.entries.length} ${result.entries.length === 1 ? 'item' : 'items'} from ${result.format === 'chrome' ? 'Chrome' : 'Bitwarden'}.${result.skipped ? ` ${result.skipped} skipped (empty or unsupported).` : ''} Delete the CSV file now: it is not encrypted.`);
+        setNotice(`Imported ${added.length} ${added.length === 1 ? 'item' : 'items'} from ${result.format === 'chrome' ? 'Chrome' : 'Bitwarden'}.${known ? ` ${known} already in the vault.` : ''}${result.skipped ? ` ${result.skipped} skipped (empty or unsupported).` : ''} Delete the CSV file now: it is not encrypted.`);
         setScreen({ name: 'list' });
       }
+    });
+  };
+
+  const checkLeaks = () => {
+    void run(async (isCurrent) => {
+      const results = await checkLeakedPasswords(checkable(entries).map((entry) => entry.password));
+      if (isCurrent()) setLeaks(results);
     });
   };
 
@@ -519,13 +539,14 @@ export default function PasswordVaultView() {
   const active = useMemo(() => entries.filter((entry) => !entry.trashedAt), [entries]);
   const trashed = useMemo(() => entries.filter((entry) => entry.trashedAt)
     .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? '')), [entries]);
-  const health = useMemo(() => vaultHealth(active), [active]);
+  const health = useMemo(() => vaultHealth(active, leaks), [active, leaks]);
   const categories = useMemo(() => [...new Set(active.map((entry) => entry.category).filter(Boolean) as string[])], [active]);
   const blocked = sync?.status === 'conflict' || sync?.status === 'other-account';
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const backupDue = useMemo(() => Boolean(vaultId) && backupIsDue(vaultId!), [vaultId, prefsVersion]);
   const lastBackup = vaultId ? readVaultPrefs().lastBackup[vaultId] : undefined;
   const detailsEntry = screen.name === 'details' ? entries.find((entry) => entry.id === screen.id) : undefined;
+  const siteGroup = screen.name === 'site' ? groupBySite(active).find((group) => group.key === screen.key) : undefined;
   const needsConversion = stored?.kind === 'legacy' || (state !== null && !accountMode);
 
   let body: ReactNode;
@@ -589,20 +610,28 @@ export default function PasswordVaultView() {
     body = (
       <VaultEditor entry={screen.draft} isNew={screen.isNew} categories={categories} busy={busy}
         onChange={(draft) => setScreen({ ...screen, draft })} onSave={submitEntry}
-        onCancel={() => setScreen(screen.from === 'details' && screen.draft.id ? { name: 'details', id: screen.draft.id } : { name: 'list' })} />
+        onCancel={() => setScreen(screen.back)} />
     );
   } else if (screen.name === 'details' && detailsEntry && !detailsEntry.trashedAt) {
     body = (
-      <VaultDetails entry={detailsEntry} busy={busy} reused={health.reused.includes(detailsEntry.id)}
-        onBack={() => setScreen({ name: 'list' })}
-        onEdit={() => setScreen({ name: 'edit', draft: detailsEntry, isNew: false, from: 'details' })}
+      <VaultDetails entry={detailsEntry} busy={busy} reused={health.reused.includes(detailsEntry.id)} leaked={health.leaked.includes(detailsEntry.id)}
+        onBack={() => setScreen(screen.back)}
+        onEdit={() => setScreen({ name: 'edit', draft: detailsEntry, isNew: false, back: screen })}
         onToggleFavorite={() => updateItem(detailsEntry, { favorite: !detailsEntry.favorite || undefined })}
-        onTrash={() => updateItem(detailsEntry, { trashedAt: now() }, { name: 'list' })}
+        onTrash={() => updateItem(detailsEntry, { trashedAt: now() }, screen.back)}
         onCopy={copy} />
     );
-  } else if (screen.name === 'health') {
-    body = <VaultHealthPanel entries={active} health={health} onBack={() => setScreen({ name: 'list' })}
-      onOpen={(entry) => setScreen({ name: 'details', id: entry.id })} />;
+  } else if (siteGroup) {
+    const website = siteGroup.entries.find((entry) => openableUrl(entry.website))?.website ?? '';
+    body = <VaultSitePanel group={siteGroup} url={openableUrl(website)} health={health} busy={busy} onCopy={copy}
+      onBack={() => setScreen({ name: 'list' })}
+      onOpen={(entry) => setScreen({ name: 'details', id: entry.id, back: screen })}
+      onAdd={() => setScreen({ name: 'edit', draft: { ...blankEntry, website: siteGroup.entries[0].website, title: siteGroup.label }, isNew: true, back: screen })} />;
+  } else if (screen.name === 'checkup') {
+    body = <VaultCheckup entries={active} health={health} busy={busy} onCheckLeaks={checkLeaks}
+      onBack={() => setScreen({ name: 'list' })}
+      onOpen={(entry) => setScreen({ name: 'details', id: entry.id, back: screen })}
+      onEdit={(entry) => setScreen({ name: 'edit', draft: entry, isNew: false, back: screen })} />;
   } else if (screen.name === 'trash') {
     body = <VaultTrashPanel entries={trashed} busy={busy} now={Date.now()} onBack={() => setScreen({ name: 'list' })}
       onRestore={(entry) => updateItem(entry, { trashedAt: undefined })} onDelete={deleteForever} />;
@@ -630,13 +659,14 @@ export default function PasswordVaultView() {
           </p>
         )}
         <VaultList entries={active} health={health} trashCount={trashed.length} backupDue={backupDue} busy={busy}
-          onOpen={(entry) => setScreen({ name: 'details', id: entry.id })}
-          onAdd={() => setScreen({ name: 'edit', draft: { ...blankEntry }, isNew: true, from: 'list' })}
+          onOpen={(entry) => setScreen({ name: 'details', id: entry.id, back: { name: 'list' } })}
+          onOpenSite={(key) => setScreen({ name: 'site', key })}
+          onAdd={() => setScreen({ name: 'edit', draft: { ...blankEntry }, isNew: true, back: { name: 'list' } })}
           onCopy={copy}
-          onHealth={() => setScreen({ name: 'health' })}
+          onCheckup={() => setScreen({ name: 'checkup' })}
           onTrash={() => setScreen({ name: 'trash' })}
           onSettings={() => setScreen({ name: 'settings' })}
-          onBackup={() => setScreen({ name: 'settings' })} />
+          onImport={importCsv} />
       </>
     );
   }

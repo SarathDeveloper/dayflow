@@ -1,19 +1,23 @@
 package com.dayflow.dailytasks;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PersistableBundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
+import android.provider.Settings;
 import android.util.AtomicFile;
 import android.util.Base64;
 import android.view.WindowManager;
+import android.view.autofill.AutofillManager;
 
 import androidx.activity.result.ActivityResult;
 import androidx.annotation.NonNull;
@@ -33,6 +37,7 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -50,11 +55,11 @@ import java.util.Objects;
 
 @CapacitorPlugin(name = "PasswordVault")
 public class PasswordVaultPlugin extends Plugin {
-    private static final Object FILE_LOCK = new Object();
+    static final Object FILE_LOCK = new Object();
     private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
 
     private AtomicFile vaultFile() {
-        return new AtomicFile(new File(getContext().getNoBackupFilesDir(), "password-vault.v1"));
+        return AutofillFiles.vault(getContext());
     }
 
     private String readFile(AtomicFile file) throws IOException {
@@ -101,6 +106,8 @@ public class PasswordVaultPlugin extends Plugin {
                     call.reject("Could not save the vault on this device.");
                     return;
                 }
+                // The vault is gone from this device (sign-out): so are logins waiting to join it.
+                if (bytes.length == 0) AutofillFiles.deleteSaves(getContext());
                 call.resolve();
             } catch (IOException error) {
                 if (output != null) file.failWrite(output);
@@ -373,6 +380,76 @@ public class PasswordVaultPlugin extends Plugin {
                 .build();
             prompt.authenticate(info, new BiometricPrompt.CryptoObject(cipher));
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // Autofill in other apps (DayflowAutofillService)
+    // -----------------------------------------------------------------------
+
+    private static final String CHROME = "com.android.chrome";
+
+    @PluginMethod
+    public void autofillStatus(PluginCall call) {
+        boolean supported = false;
+        boolean enabled = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            AutofillManager manager = getContext().getSystemService(AutofillManager.class);
+            supported = manager != null && manager.isAutofillSupported();
+            enabled = supported && manager.hasEnabledAutofillServices();
+        }
+        call.resolve(new JSObject().put("supported", supported).put("enabled", enabled).put("chrome", chromeAutofill()));
+    }
+
+    /** Chrome hands its forms to Android only when told to: "on", "off", or "unknown" (absent or older). */
+    private String chromeAutofill() {
+        Uri uri = Uri.parse("content://" + CHROME + ".AutofillThirdPartyModeContentProvider/autofill_third_party_mode");
+        try (Cursor cursor = getContext().getContentResolver().query(uri, new String[]{"autofill_third_party_state"}, null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst()) return "unknown";
+            return cursor.getInt(0) == 0 ? "off" : "on";
+        } catch (RuntimeException error) {
+            return "unknown";
+        }
+    }
+
+    @PluginMethod
+    public void openAutofillSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:" + getContext().getPackageName()));
+        open(call, intent);
+    }
+
+    @PluginMethod
+    public void openChromeAutofillSettings(PluginCall call) {
+        open(call, new Intent(Intent.ACTION_APPLICATION_PREFERENCES)
+            .addCategory(Intent.CATEGORY_DEFAULT).addCategory(Intent.CATEGORY_APP_BROWSER).addCategory(Intent.CATEGORY_PREFERENCE)
+            .setPackage(CHROME));
+    }
+
+    private void open(PluginCall call, Intent intent) {
+        try {
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (ActivityNotFoundException error) {
+            call.reject("This phone has no such settings screen.");
+        }
+    }
+
+    @PluginMethod
+    public void readAutofillSaves(PluginCall call) {
+        try {
+            call.resolve(new JSObject().put("items", AutofillFiles.saves(getContext())));
+        } catch (IOException error) {
+            call.reject("Could not read the logins saved by autofill.");
+        }
+    }
+
+    @PluginMethod
+    public void removeAutofillSaves(PluginCall call) {
+        try {
+            AutofillFiles.removeSaves(getContext(), call.getArray("ids", new JSArray()).toList());
+            call.resolve();
+        } catch (IOException | JSONException error) {
+            call.reject("Could not clear the logins saved by autofill.");
+        }
     }
 
     private byte[] backupBytes(PluginCall call) {

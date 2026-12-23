@@ -1,13 +1,9 @@
-import { useMemo, useState } from 'react';
-import type { FC, ReactNode } from 'react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowLeft, Clock, Download, Fingerprint, HeartPulse, KeyRound, Plus, RotateCcw, Search, Settings2,
-  ShieldCheck, Star, Trash2, Upload, UserRound,
+  AlertTriangle, ArrowLeft, Download, Fingerprint, RotateCcw, Upload,
 } from 'lucide-react';
-import type { VaultEntry, VaultItemKind } from '../../lib/passwordVault';
-import { STRENGTH_LABEL, passwordStrength } from '../../lib/vaultHealth';
-import type { VaultHealth } from '../../lib/vaultHealth';
+import type { VaultEntry } from '../../lib/passwordVault';
 import { AUTO_LOCK_CHOICES } from '../../services/vaultPrefs';
 import type { AutoLockMinutes } from '../../services/vaultPrefs';
 import type { QuickUnlockStatus } from '../../services/vaultQuickUnlock';
@@ -16,209 +12,10 @@ import { beginExternalActivity, endExternalActivity } from '../../lib/externalAc
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { cn } from '../../lib/cn';
-import { CopyButton, inputClass, ItemAvatar, itemSubtitle, KIND_PLURAL, kindOf, labelClass } from './VaultParts';
+import { VaultAutofillCard } from './VaultAutofillCard';
+import { inputClass, ItemAvatar, itemSubtitle, labelClass } from './VaultParts';
 
 export const TRASH_DAYS = 30;
-
-// ---------------------------------------------------------------------------
-// List
-// ---------------------------------------------------------------------------
-
-type Filter = 'all' | 'favorites' | VaultItemKind | `category:${string}`;
-
-interface ListProps {
-  entries: VaultEntry[];
-  health: VaultHealth;
-  trashCount: number;
-  backupDue: boolean;
-  busy: boolean;
-  onOpen: (entry: VaultEntry) => void;
-  onAdd: () => void;
-  onCopy: (text: string) => Promise<void>;
-  onHealth: () => void;
-  onTrash: () => void;
-  onSettings: () => void;
-  onBackup: () => void;
-}
-
-const Chip: FC<{ active: boolean; onClick: () => void; children: ReactNode }> = ({ active, onClick, children }) => {
-  return (
-    <button type="button" aria-pressed={active} onClick={onClick}
-      className={cn('inline-flex min-h-9 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-semibold',
-        active ? 'border-transparent bg-indigo-600 text-white'
-          : 'border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800')}>
-      {children}
-    </button>
-  );
-};
-
-export function VaultList({ entries, health, trashCount, backupDue, busy, onOpen, onAdd, onCopy, onHealth, onTrash, onSettings, onBackup }: ListProps) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const categories = useMemo(
-    () => [...new Set(entries.map((entry) => entry.category).filter((value): value is string => Boolean(value)))].sort(),
-    [entries],
-  );
-  const kinds = useMemo(() => new Set(entries.map(kindOf)), [entries]);
-  const weak = new Set(health.weak);
-  const reused = new Set(health.reused);
-
-  const visible = entries.filter((entry) => {
-    if (filter === 'favorites' && !entry.favorite) return false;
-    if (filter.startsWith('category:') && entry.category !== filter.slice(9)) return false;
-    if ((['login', 'card', 'wifi', 'note'] as string[]).includes(filter) && kindOf(entry) !== filter) return false;
-    const needle = query.trim().toLowerCase();
-    if (!needle) return true;
-    return [entry.title, entry.website, entry.username, entry.category ?? '', entry.notes]
-      .some((value) => value.toLowerCase().includes(needle));
-  }).sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) ||
-    a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
-
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-3 gap-2">
-        <button type="button" onClick={onHealth} className="rounded-xl bg-slate-100 p-3 text-left dark:bg-slate-800">
-          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">Health</div>
-          <div className="text-xl font-bold">{health.score}<span className="text-xs font-normal text-slate-500">/100</span></div>
-        </button>
-        <button type="button" onClick={onHealth} className={cn('rounded-xl p-3 text-left',
-          health.weak.length ? 'bg-rose-50 text-rose-800 dark:bg-rose-950 dark:text-rose-100' : 'bg-slate-100 dark:bg-slate-800')}>
-          <div className="text-xs font-semibold">Weak</div>
-          <div className="text-xl font-bold">{health.weak.length}</div>
-        </button>
-        <button type="button" onClick={onHealth} className={cn('rounded-xl p-3 text-left',
-          health.reused.length ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100' : 'bg-slate-100 dark:bg-slate-800')}>
-          <div className="text-xs font-semibold">Reused</div>
-          <div className="text-xl font-bold">{health.reused.length}</div>
-        </button>
-      </div>
-
-      {backupDue && entries.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-900 dark:bg-indigo-950 dark:text-indigo-100">
-          <Clock className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1">No backup in 30 days. Save one in case you lose access.</span>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={onBackup}><Download className="size-4" /> Save backup</Button>
-        </div>
-      )}
-
-      <div className="flex gap-2">
-        <label className="relative min-w-0 flex-1">
-          <span className="sr-only">Search vault</span>
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-          <input type="search" placeholder="Search" className={cn(inputClass, 'pl-9')} value={query}
-            onChange={(event) => setQuery(event.target.value)} />
-        </label>
-        <Button disabled={busy} onClick={onAdd} aria-label="Add item"><Plus className="size-4" /><span className="hidden sm:inline">Add</span></Button>
-      </div>
-
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        <Chip active={filter === 'all'} onClick={() => setFilter('all')}>All {entries.length}</Chip>
-        <Chip active={filter === 'favorites'} onClick={() => setFilter('favorites')}><Star className="size-3.5" /> Favourites</Chip>
-        {(['card', 'wifi', 'note'] as const).filter((kind) => kinds.has(kind)).map((kind) => (
-          <Chip key={kind} active={filter === kind} onClick={() => setFilter(kind)}>{KIND_PLURAL[kind]}</Chip>
-        ))}
-        {categories.map((category) => (
-          <Chip key={category} active={filter === `category:${category}`} onClick={() => setFilter(`category:${category}`)}>{category}</Chip>
-        ))}
-      </div>
-
-      <Card className="divide-y divide-slate-200 p-1 dark:divide-slate-800">
-        {visible.length === 0 && (
-          <p className="p-4 text-sm text-slate-500 dark:text-slate-400">
-            {entries.length ? 'Nothing matches.' : 'Your vault is empty. Add your first login, card, Wi-Fi password or note.'}
-          </p>
-        )}
-        {visible.map((entry) => {
-          const kind = kindOf(entry);
-          const copyValue = kind === 'card' ? entry.card?.number : kind === 'note' ? entry.notes : entry.password;
-          return (
-            <div key={entry.id} className="flex items-center gap-2 px-2 py-2">
-              <button type="button" onClick={() => onOpen(entry)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <ItemAvatar entry={entry} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate font-semibold">{entry.title}</span>
-                    {entry.favorite && <Star className="size-3.5 shrink-0 fill-amber-400 text-amber-500" />}
-                    {weak.has(entry.id) && <span className="shrink-0 rounded-full bg-rose-50 px-2 text-[11px] font-semibold text-rose-700 dark:bg-rose-950 dark:text-rose-200">Weak</span>}
-                    {!weak.has(entry.id) && reused.has(entry.id) && <span className="shrink-0 rounded-full bg-amber-50 px-2 text-[11px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-100">Reused</span>}
-                  </span>
-                  <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{itemSubtitle(entry)}</span>
-                </span>
-              </button>
-              {kind === 'login' && entry.username && <CopyButton icon={UserRound} label={`Copy username for ${entry.title}`} onCopy={() => onCopy(entry.username)} />}
-              {copyValue && <CopyButton label={`Copy ${kind === 'card' ? 'card number' : kind === 'note' ? 'note' : 'password'} for ${entry.title}`} onCopy={() => onCopy(copyValue)} />}
-            </div>
-          );
-        })}
-      </Card>
-
-      <div className="flex flex-wrap gap-2">
-        <Button variant="ghost" size="sm" onClick={onHealth}><HeartPulse className="size-4" /> Password health</Button>
-        <Button variant="ghost" size="sm" onClick={onTrash}><Trash2 className="size-4" /> Trash{trashCount ? ` (${trashCount})` : ''}</Button>
-        <Button variant="ghost" size="sm" onClick={onSettings}><Settings2 className="size-4" /> Vault settings</Button>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Health
-// ---------------------------------------------------------------------------
-
-export function VaultHealthPanel({ entries, health, onBack, onOpen }: {
-  entries: VaultEntry[];
-  health: VaultHealth;
-  onBack: () => void;
-  onOpen: (entry: VaultEntry) => void;
-}) {
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const group = (title: string, hint: string, ids: string[], tone: string) => ids.length ? (
-    <Card className="space-y-2 p-4">
-      <h3 className={cn('font-bold', tone)}>{title} ({ids.length})</h3>
-      <p className="text-sm text-slate-600 dark:text-slate-300">{hint}</p>
-      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
-        {ids.map((id) => byId.get(id)).filter((entry): entry is VaultEntry => Boolean(entry)).map((entry) => (
-          <li key={entry.id}>
-            <button type="button" onClick={() => onOpen(entry)} className="flex w-full items-center gap-3 py-2 text-left">
-              <ItemAvatar entry={entry} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold">{entry.title}</span>
-                <span className="block text-xs text-slate-500 dark:text-slate-400">{STRENGTH_LABEL[passwordStrength(entry.password)]} password</span>
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Card>
-  ) : null;
-  return (
-    <div className="space-y-3">
-      <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="size-4" /> All items</Button>
-      <Card className="flex items-center gap-4 p-4">
-        <div className={cn('flex size-16 shrink-0 items-center justify-center rounded-2xl text-2xl font-bold',
-          health.score >= 80 ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
-            : health.score >= 50 ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100'
-              : 'bg-rose-50 text-rose-800 dark:bg-rose-950 dark:text-rose-100')}>
-          {health.score}
-        </div>
-        <div>
-          <h3 className="text-lg font-bold">Password health</h3>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            {health.checked === 0 ? 'Add passwords to check them.'
-              : health.weak.length + health.reused.length + health.old.length === 0 ? `All ${health.checked} passwords look good.`
-                : `Checked ${health.checked} passwords on this device. Fix the ones below by editing them and generating a new password.`}
-          </p>
-        </div>
-      </Card>
-      {health.checked > 0 && health.weak.length + health.reused.length + health.old.length === 0 && (
-        <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300"><ShieldCheck className="size-4" /> Nothing to fix.</p>
-      )}
-      {group('Weak', 'Short or easy to guess. Change these first.', health.weak, 'text-rose-700 dark:text-rose-300')}
-      {group('Reused', 'If one site leaks it, the others are open too. Give each a different password.', health.reused, 'text-amber-800 dark:text-amber-200')}
-      {group('Old', 'Not changed for over a year.', health.old, 'text-slate-700 dark:text-slate-200')}
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Trash
@@ -367,6 +164,8 @@ export function VaultSettingsPanel({
           </div>
         )}
       </Card>
+
+      <VaultAutofillCard />
 
       <Card className="space-y-3 p-4">
         <h3 className="flex items-center gap-2 font-bold"><Download className="size-5" /> Backup file</h3>

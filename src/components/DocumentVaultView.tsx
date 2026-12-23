@@ -38,6 +38,10 @@ import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { showConfirm } from './ui/AppDialog';
 import type { ViewerContent } from './documents/DocumentViewer';
+import { DocumentTypeChips, DocumentTypeTiles, ReminderChips, SidePicker } from './documents/DocumentAddParts';
+import { DOCUMENT_TEMPLATES, SEARCH_FROM_DOCUMENTS } from '../lib/documentTemplates';
+import type { DocumentTemplate } from '../lib/documentTemplates';
+import { clearCameraPhotos, holdInMemory, shrinkPhoto } from '../services/documentPhotos';
 
 const DocumentViewer = lazy(() => import('./documents/DocumentViewer'));
 
@@ -68,13 +72,13 @@ interface DocDraft {
   assetId: string;
   serviceRecordId: string;
   expiresOn: string;
-  reminderText: string;
+  reminderDays: number[];
   note: string;
 }
 
 type View =
   | { kind: 'list' }
-  | { kind: 'add'; draft: DocDraft; file: File | null; back: File | null }
+  | { kind: 'add'; draft: DocDraft; file: File | null; back: File | null; moreOpen: boolean }
   | { kind: 'detail'; id: string }
   | { kind: 'edit'; id: string; draft: DocDraft }
   | { kind: 'renew'; id: string; draft: DocDraft; file: File | null; back: File | null }
@@ -113,14 +117,21 @@ function errorText(cause: unknown, fallback: string): string {
 function emptyDraft(intent?: DocumentVaultIntent | null): DocDraft {
   return {
     title: '', category: '', assetId: intent?.assetId ?? '', serviceRecordId: intent?.serviceRecordId ?? '',
-    expiresOn: '', reminderText: DEFAULT_DOCUMENT_REMINDER_DAYS.join(', '), note: '',
+    expiresOn: '', reminderDays: [...DEFAULT_DOCUMENT_REMINDER_DAYS], note: '',
   };
 }
 
-function reminderDaysFrom(text: string): number[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-  return normalizeReminderDays(trimmed.split(/[\s,]+/).map(Number));
+/** A blank add form, or one filled in from a quick start. */
+function newAddView(intent?: DocumentVaultIntent | null, template?: DocumentTemplate | null): Extract<View, { kind: 'add' }> {
+  const draft = emptyDraft(intent);
+  if (template) Object.assign(draft, { title: template.title, category: template.category });
+  // A link set on the way in must be visible, not hidden under More options.
+  return { kind: 'add', draft, file: null, back: null, moreOpen: Boolean(draft.assetId) };
+}
+
+/** Phones and tablets: elsewhere "Take photo" would only open the file picker again. */
+function hasCamera(): boolean {
+  return hasDocumentVaultNative() || window.matchMedia('(pointer: coarse)').matches;
 }
 
 /** Saves the plaintext reminder schedule; returns an error message instead of throwing. */
@@ -172,6 +183,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
   const plainCopyConfirmed = useRef(false);
   const creating = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
   const restoreInput = useRef<HTMLInputElement>(null);
   const fileTarget = useRef<PickTarget>('front');
   /** The version an 'existing-back' pick adds its back side to. */
@@ -232,7 +244,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
   // Apply an intent from Maintenance / Today once the vault is open.
   useEffect(() => {
     if (!session || !intent) return;
-    if (intent.action === 'add') setView({ kind: 'add', draft: emptyDraft(intent), file: null, back: null });
+    if (intent.action === 'add') setView(newAddView(intent));
     else if (intent.assetId) setAssetFilter(intent.assetId);
     onIntentHandled?.();
   }, [session, intent, onIntentHandled]);
@@ -365,10 +377,10 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
   };
 
   // ------------------------------------------------------------------ pickers
-  const openPicker = (target: PickTarget | 'restore') => {
+  const openPicker = (target: PickTarget | 'restore', camera = false) => {
     if (target !== 'restore') fileTarget.current = target;
     beginExternalActivity();
-    (target === 'restore' ? restoreInput : fileInput).current?.click();
+    (target === 'restore' ? restoreInput : camera ? cameraInput : fileInput).current?.click();
   };
 
   const pickBackFor = (documentId: string, revisionId: string) => {
@@ -377,15 +389,34 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
   };
 
   useEffect(() => {
-    const inputs = [fileInput.current, restoreInput.current].filter(Boolean) as HTMLInputElement[];
-    const onCancel = () => endExternalActivity();
+    const inputs = [fileInput.current, cameraInput.current, restoreInput.current].filter(Boolean) as HTMLInputElement[];
+    const onCancel = (event: Event) => {
+      endExternalActivity();
+      if (event.target === cameraInput.current) void clearCameraPhotos();
+    };
     for (const input of inputs) input.addEventListener('cancel', onCancel);
     return () => { for (const input of inputs) input.removeEventListener('cancel', onCancel); };
   });
 
-  const onFilePicked = (file: File | undefined) => {
+  const onFilePicked = async (picked: File | undefined, fromCamera = false) => {
     endExternalActivity();
-    if (!file) return;
+    if (!picked) return;
+    const started = epoch.current;
+    let file = picked;
+    setError('');
+    setBusy(true);
+    try {
+      if (fromCamera) file = await holdInMemory(picked);
+      file = await shrinkPhoto(file);
+    } catch {
+      if (mounted.current) setError('That file could not be read. Try again.');
+      return;
+    } finally {
+      if (fromCamera) void clearCameraPhotos();
+      if (mounted.current) setBusy(false);
+    }
+    // The vault closed while the photo was prepared.
+    if (!mounted.current || started !== epoch.current) return;
     if (file.size > DOCUMENT_LIMITS.maxFileBytes) {
       setError(`That file is ${formatFileSize(file.size)}. The limit is ${formatFileSize(DOCUMENT_LIMITS.maxFileBytes)} per file.`);
       return;
@@ -401,7 +432,6 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
     setView((current) => (current.kind === 'add' || current.kind === 'renew'
       ? (target === 'back' ? { ...current, back: file } : { ...current, file })
       : current));
-    setError('');
   };
 
   const onRestorePicked = async (file: File | undefined) => {
@@ -510,7 +540,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
         category: current.draft.category.trim() || 'Other',
         assetId: current.draft.assetId || null,
         serviceRecordId: current.draft.assetId && current.draft.serviceRecordId ? current.draft.serviceRecordId : null,
-        reminderDays: reminderDaysFrom(current.draft.reminderText),
+        reminderDays: normalizeReminderDays(current.draft.reminderDays),
         ...front,
         back,
         expiresOn: current.draft.expiresOn || undefined,
@@ -581,7 +611,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
         category: current.draft.category.trim() || 'Other',
         assetId: current.draft.assetId || null,
         serviceRecordId: current.draft.assetId && current.draft.serviceRecordId ? current.draft.serviceRecordId : null,
-        reminderDays: reminderDaysFrom(current.draft.reminderText),
+        reminderDays: normalizeReminderDays(current.draft.reminderDays),
       }, now);
       index = updateRevisionDetails(index, current.id, document.currentRevisionId, { expiresOn: current.draft.expiresOn || null }, now);
       if (await commit(session, index, isCurrent) && isCurrent()) {
@@ -846,8 +876,47 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
   }, [previewKey]);
 
   // ------------------------------------------------------------------ render helpers
-  const draftFields = (draft: DocDraft, update: (draft: DocDraft) => void, opts: { details: boolean; expiry: boolean; note: boolean }) => {
+  const linkFields = (draft: DocDraft, update: (draft: DocDraft) => void) => {
     const asset = maintenanceItems.find((item) => item.id === draft.assetId);
+    return (
+      <>
+        <label className={labelClass}><span>Linked vehicle or home item (optional)</span>
+          <select className={inputClass} value={draft.assetId} onChange={(e) => update({ ...draft, assetId: e.target.value, serviceRecordId: '' })}>
+            <option value="">Not linked</option>
+            {maintenanceItems.map((item) => <option key={item.id} value={item.id}>{item.asset} · {item.title}</option>)}
+          </select>
+        </label>
+        {asset && asset.history.length > 0 && (
+          <label className={labelClass}><span>Service record (for receipts)</span>
+            <select className={inputClass} value={draft.serviceRecordId} onChange={(e) => update({ ...draft, serviceRecordId: e.target.value })}>
+              <option value="">Whole item</option>
+              {[...asset.history].sort((a, b) => b.date.localeCompare(a.date)).map((record) => (
+                <option key={record.id} value={record.id}>Service on {formatShortDate(record.date)}</option>
+              ))}
+            </select>
+          </label>
+        )}
+      </>
+    );
+  };
+
+  const expiryField = (draft: DocDraft, update: (draft: DocDraft) => void) => (
+    <label className={labelClass}><span>Expiry date (optional)</span>
+      <input type="date" className={inputClass} value={draft.expiresOn} onChange={(e) => update({ ...draft, expiresOn: e.target.value })} />
+    </label>
+  );
+
+  const noteField = (draft: DocDraft, update: (draft: DocDraft) => void) => (
+    <label className={labelClass}><span>Note for this version (optional)</span>
+      <input maxLength={1000} className={inputClass} value={draft.note} onChange={(e) => update({ ...draft, note: e.target.value })} />
+    </label>
+  );
+
+  /** `more` (add form only) folds the rarely used fields away. */
+  const draftFields = (draft: DocDraft, update: (draft: DocDraft) => void, opts: { details: boolean; note: boolean; more?: { open: boolean; expires: boolean; onToggle: (open: boolean) => void } }) => {
+    const { more } = opts;
+    const expiryInMore = more !== undefined && !more.expires;
+    const reminders = opts.details && draft.expiresOn && <ReminderChips selected={draft.reminderDays} onChange={(reminderDays) => update({ ...draft, reminderDays })} />;
     return (
       <fieldset disabled={busy} className="space-y-3">
         {opts.details && <>
@@ -858,65 +927,39 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
             <input list="document-categories" maxLength={DOCUMENT_LIMITS.maxCategory} className={inputClass} placeholder="Identity" value={draft.category} onChange={(e) => update({ ...draft, category: e.target.value })} />
             <datalist id="document-categories">{categories.map((category) => <option key={category} value={category} />)}</datalist>
           </label>
-          <label className={labelClass}><span>Linked vehicle or home item (optional)</span>
-            <select className={inputClass} value={draft.assetId} onChange={(e) => update({ ...draft, assetId: e.target.value, serviceRecordId: '' })}>
-              <option value="">Not linked</option>
-              {maintenanceItems.map((item) => <option key={item.id} value={item.id}>{item.asset} · {item.title}</option>)}
-            </select>
-          </label>
-          {asset && asset.history.length > 0 && (
-            <label className={labelClass}><span>Service record (for receipts)</span>
-              <select className={inputClass} value={draft.serviceRecordId} onChange={(e) => update({ ...draft, serviceRecordId: e.target.value })}>
-                <option value="">Whole item</option>
-                {[...asset.history].sort((a, b) => b.date.localeCompare(a.date)).map((record) => (
-                  <option key={record.id} value={record.id}>Service on {formatShortDate(record.date)}</option>
-                ))}
-              </select>
-            </label>
-          )}
+          {!more && linkFields(draft, update)}
         </>}
-        {opts.expiry && (
-          <label className={labelClass}><span>Expiry date (optional)</span>
-            <input type="date" className={inputClass} value={draft.expiresOn} onChange={(e) => update({ ...draft, expiresOn: e.target.value })} />
-          </label>
-        )}
-        {opts.details && (
-          <label className={labelClass}><span>Remind me (days before expiry)</span>
-            <input className={inputClass} inputMode="numeric" placeholder="30, 7" value={draft.reminderText} onChange={(e) => update({ ...draft, reminderText: e.target.value })} />
-            <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">Up to 5 values from 0 to 365, at 9:00. Empty = no reminders. Used only when an expiry date is set.</span>
-          </label>
-        )}
-        {opts.note && (
-          <label className={labelClass}><span>Note for this version (optional)</span>
-            <input maxLength={1000} className={inputClass} value={draft.note} onChange={(e) => update({ ...draft, note: e.target.value })} />
-          </label>
+        {!expiryInMore && expiryField(draft, update)}
+        {!expiryInMore && reminders}
+        {!more && opts.note && noteField(draft, update)}
+        {more && (
+          <details open={more.open} onToggle={(e) => { if (e.currentTarget.open !== more.open) more.onToggle(e.currentTarget.open); }}>
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-indigo-700 dark:text-indigo-300">{more.open ? 'Fewer options' : 'More options'}</summary>
+            <div className="space-y-3 pt-1">
+              {expiryInMore && expiryField(draft, update)}
+              {expiryInMore && reminders}
+              {linkFields(draft, update)}
+              {opts.note && noteField(draft, update)}
+            </div>
+          </details>
         )}
       </fieldset>
     );
   };
 
-  const clearBack = () => setView((current) => (current.kind === 'add' || current.kind === 'renew' ? { ...current, back: null } : current));
-  const filePicker = (file: File | null, back: File | null) => (
+  const setSide = (side: Side, file: File | null) => setView((current) => (current.kind === 'add' || current.kind === 'renew'
+    ? (side === 'back' ? { ...current, back: file } : { ...current, file })
+    : current));
+  /** The back side is asked for when it is likely, and otherwise offered once there is a front. */
+  const filePicker = (file: File | null, back: File | null, twoSided: boolean) => (
     <div className="space-y-3">
-      <div className="space-y-1">
-        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Front side <span className="font-normal text-slate-500 dark:text-slate-400">(or the whole document)</span></p>
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => openPicker('front')}>
-          <Upload className="size-4" /> {file ? 'Choose a different file' : 'Choose file or photo'}
-        </Button>
-        {file && <p className="text-sm text-slate-700 dark:text-slate-200 break-all">{file.name} · {formatFileSize(file.size)}</p>}
-      </div>
-      <div className="space-y-1">
-        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Back side <span className="font-normal text-slate-500 dark:text-slate-400">(optional)</span></p>
-        <p className="text-xs text-slate-500 dark:text-slate-400">For two-sided cards: Aadhaar, PAN, driving licence, voter ID, RC, bank and insurance cards.</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => openPicker('back')}>
-            <ImagePlus className="size-4" /> {back ? 'Choose a different back' : 'Add back side'}
-          </Button>
-          {back && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={clearBack}><X className="size-4" /> Remove</Button>}
-        </div>
-        {back && <p className="text-sm text-slate-700 dark:text-slate-200 break-all">{back.name} · {formatFileSize(back.size)}</p>}
-      </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">{LIMITS_TEXT}</p>
+      <SidePicker label={twoSided || back ? 'Front side' : 'Document'} file={file} disabled={busy}
+        onCamera={hasCamera() ? () => openPicker('front', true) : undefined} onChoose={() => openPicker('front')} onRemove={() => setSide('front', null)} />
+      {(twoSided || file || back) && (
+        <SidePicker label="Back side" hint="(optional)" file={back} disabled={busy}
+          onCamera={hasCamera() ? () => openPicker('back', true) : undefined} onChoose={() => openPicker('back')} onRemove={() => setSide('back', null)} />
+      )}
+      <p className="text-xs text-slate-500 dark:text-slate-400">PDF, JPEG or PNG, up to {formatFileSize(DOCUMENT_LIMITS.maxFileBytes)}. Large photos are made smaller.</p>
     </div>
   );
 
@@ -932,7 +975,13 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
       <input ref={fileInput} type="file" accept={ACCEPT} className="hidden" onChange={(e) => {
         const file = e.currentTarget.files?.[0];
         e.currentTarget.value = '';
-        onFilePicked(file);
+        void onFilePicked(file);
+      }} />
+      {/* Capacitor opens the camera only for exactly "image/*" with capture. */}
+      <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => {
+        const file = e.currentTarget.files?.[0];
+        e.currentTarget.value = '';
+        void onFilePicked(file, true);
       }} />
       <input ref={restoreInput} type="file" accept=".json,application/json" className="hidden" onChange={(e) => {
         const file = e.currentTarget.files?.[0];
@@ -1030,6 +1079,13 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
 
   // ------------------------------------------------------------------ open
   const unlockedIndex = session.index;
+  const documentCount = unlockedIndex.documents.length;
+  const showSearch = documentCount >= SEARCH_FROM_DOCUMENTS || Boolean(query || categoryFilter || assetFilter);
+  const nearlyFull = usage >= DOCUMENT_LIMITS.maxVaultBytes * 0.8 || documentCount >= DOCUMENT_LIMITS.maxDocuments * 0.9;
+  const startAdd = (template: DocumentTemplate | null = null) => {
+    releaseViewer();
+    setView(newAddView(assetFilter ? { assetId: assetFilter, action: 'add' } : null, template));
+  };
   const detailDoc = view.kind === 'detail' || view.kind === 'edit' || view.kind === 'renew'
     ? unlockedIndex.documents.find((doc) => doc.id === view.id)
     : undefined;
@@ -1059,31 +1115,39 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
 
       {view.kind === 'list' && (
         <>
-          <Card className="space-y-3 p-4">
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={busy} onClick={() => { releaseViewer(); setView({ kind: 'add', draft: emptyDraft(assetFilter ? { assetId: assetFilter, action: 'add' } : null), file: null, back: null }); }}>
-                <FilePlus2 className="size-4" /> Add document
-              </Button>
-            </div>
-            <input type="search" aria-label="Search documents" placeholder="Search title, category or file name" className={inputClass} value={query} onChange={(e) => setQuery(e.target.value)} />
-            <div className="grid grid-cols-2 gap-2">
-              <select aria-label="Filter by category" className={inputClass} value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
-                <option value="">All categories</option>
-                {[...new Set(unlockedIndex.documents.map((doc) => doc.category))].sort().map((category) => <option key={category} value={category}>{category}</option>)}
-              </select>
-              <select aria-label="Filter by vehicle or home item" className={inputClass} value={assetFilter} onChange={(e) => setAssetFilter(e.target.value)}>
-                <option value="">All items</option>
-                {maintenanceItems.map((item) => <option key={item.id} value={item.id}>{item.asset} · {item.title}</option>)}
-              </select>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{formatFileSize(usage)} of {formatFileSize(DOCUMENT_LIMITS.maxVaultBytes)} used · {unlockedIndex.documents.length} of {DOCUMENT_LIMITS.maxDocuments} documents</p>
-          </Card>
-          {visible.length === 0 && (
-            <div className="space-y-2 text-sm text-slate-600 dark:text-slate-300">
-              <p>{unlockedIndex.documents.length ? 'No matching documents.' : 'No documents yet. Add your first one.'}</p>
-              {unlockedIndex.documents.length === 0 && !restoreSource && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => openPicker('restore')}><Upload className="size-4" /> Restore a backup…</Button>
+          {documentCount === 0 ? (
+            <Card className="space-y-4 p-4">
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-white">Add your first document</h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300">Keep it encrypted, and get a reminder before it expires.</p>
+              </div>
+              <DocumentTypeTiles disabled={busy} onPick={startAdd} />
+              {!restoreSource && (
+                <Button size="sm" variant="ghost" className="min-h-11" disabled={busy} onClick={() => openPicker('restore')}><Upload className="size-4" /> Restore a backup…</Button>
               )}
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              <Button disabled={busy} onClick={() => startAdd()}><FilePlus2 className="size-4" /> Add document</Button>
+              {showSearch && (
+                <Card className="space-y-3 p-4">
+                  <input type="search" aria-label="Search documents" placeholder="Search title, category or file name" className={inputClass} value={query} onChange={(e) => setQuery(e.target.value)} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select aria-label="Filter by category" className={inputClass} value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+                      <option value="">All categories</option>
+                      {[...new Set(unlockedIndex.documents.map((doc) => doc.category))].sort().map((category) => <option key={category} value={category}>{category}</option>)}
+                    </select>
+                    <select aria-label="Filter by vehicle or home item" className={inputClass} value={assetFilter} onChange={(e) => setAssetFilter(e.target.value)}>
+                      <option value="">All items</option>
+                      {maintenanceItems.map((item) => <option key={item.id} value={item.id}>{item.asset} · {item.title}</option>)}
+                    </select>
+                  </div>
+                </Card>
+              )}
+              {nearlyFull && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">Almost full: {formatFileSize(usage)} of {formatFileSize(DOCUMENT_LIMITS.maxVaultBytes)} · {documentCount} of {DOCUMENT_LIMITS.maxDocuments} documents.</p>
+              )}
+              {visible.length === 0 && <p className="text-sm text-slate-600 dark:text-slate-300">No matching documents.</p>}
             </div>
           )}
           {visible.map((doc) => {
@@ -1105,19 +1169,32 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
         </>
       )}
 
-      {view.kind === 'add' && (
+      {view.kind === 'add' && (() => {
+        const template = DOCUMENT_TEMPLATES.find((candidate) => candidate.title === view.draft.title) ?? null;
+        return (
         <Card className="p-4">
           <form className="space-y-3" onSubmit={saveNew} autoComplete="off">
             <h3 className="font-bold text-slate-900 dark:text-white">Add document</h3>
-            {filePicker(view.file, view.back)}
-            {draftFields(view.draft, (draft) => setView({ ...view, draft }), { details: true, expiry: true, note: true })}
+            <DocumentTypeChips selected={template} onPick={(picked) => setView({
+              ...view,
+              draft: { ...view.draft, title: picked.title, category: picked.category },
+              // An expiry date already entered must not vanish into closed options.
+              moreOpen: view.moreOpen || (!picked.expires && Boolean(view.draft.expiresOn)),
+            })} />
+            {filePicker(view.file, view.back, template?.twoSided ?? false)}
+            {draftFields(view.draft, (draft) => setView({ ...view, draft }), {
+              details: true,
+              note: true,
+              more: { open: view.moreOpen, expires: template?.expires ?? true, onToggle: (moreOpen) => setView((current) => (current.kind === 'add' ? { ...current, moreOpen } : current)) },
+            })}
             <div className="flex gap-2">
               <Button type="submit" disabled={busy || !view.file}>{busy ? 'Encrypting…' : 'Save document'}</Button>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setView({ kind: 'list' })}>Cancel</Button>
             </div>
           </form>
         </Card>
-      )}
+        );
+      })()}
 
       {detailDoc && view.kind === 'detail' && (() => {
         const revision = currentRevision(detailDoc);
@@ -1169,7 +1246,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setView({
                 kind: 'edit', id: detailDoc.id, draft: {
                   title: detailDoc.title, category: detailDoc.category, assetId: detailDoc.assetId ?? '', serviceRecordId: detailDoc.serviceRecordId ?? '',
-                  expiresOn: revision.expiresOn ?? '', reminderText: detailDoc.reminderDays.join(', '), note: '',
+                  expiresOn: revision.expiresOn ?? '', reminderDays: detailDoc.reminderDays, note: '',
                 },
               })}>Edit</Button>
               <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteDocument(detailDoc)}><Trash2 className="size-4" /> Delete</Button>
@@ -1206,11 +1283,11 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
           <form className="space-y-3" onSubmit={saveRenewal} autoComplete="off">
             <h3 className="font-bold text-slate-900 dark:text-white">Renew {detailDoc.title}</h3>
             <p className="text-sm text-slate-600 dark:text-slate-300">The new file becomes current. Old versions are kept; reminders use the new expiry.</p>
-            {filePicker(view.file, view.back)}
+            {filePicker(view.file, view.back, Boolean(currentRevision(detailDoc).back))}
             {currentRevision(detailDoc).back && !view.back && (
               <p className="text-xs text-amber-700 dark:text-amber-300">The current version has a back side. Add the new back too.</p>
             )}
-            {draftFields(view.draft, (draft) => setView({ ...view, draft }), { details: false, expiry: true, note: true })}
+            {draftFields(view.draft, (draft) => setView({ ...view, draft }), { details: false, note: true })}
             <div className="flex gap-2">
               <Button type="submit" disabled={busy || !view.file}>{busy ? 'Encrypting…' : 'Save renewal'}</Button>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setView({ kind: 'detail', id: detailDoc.id })}>Cancel</Button>
@@ -1223,7 +1300,7 @@ export default function DocumentVaultView({ maintenanceItems, intent, onIntentHa
         <Card className="p-4">
           <form className="space-y-3" onSubmit={saveEdit} autoComplete="off">
             <h3 className="font-bold text-slate-900 dark:text-white">Edit document</h3>
-            {draftFields(view.draft, (draft) => setView({ ...view, draft }), { details: true, expiry: true, note: false })}
+            {draftFields(view.draft, (draft) => setView({ ...view, draft }), { details: true, note: false })}
             <div className="flex gap-2">
               <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setView({ kind: 'detail', id: detailDoc.id })}>Cancel</Button>

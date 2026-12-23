@@ -10,6 +10,7 @@ features, setup and the Android release process.
 
 - `npm test`: Vitest, `src/**/*.test.ts` only (pure logic in `src/lib`)
 - `npm run lint`: `tsc --noEmit`
+- `android/gradlew :app:testDebugUnitTest`: Java tests (autofill matching)
 - `npm run build:android`: web build + `cap sync android`
 - `npm run publish:android`: after pushing `main`, publish the Android
   auto-update release (GitHub Release with app code zip, APK, `update.json`).
@@ -119,12 +120,28 @@ features, setup and the Android release process.
   `password-vault-bio.v1`, website passkey (WebAuthn PRF) in
   `dayflow_vault_passkey_v1`, prefs (auto-lock, last backup) in
   `dayflow_vault_prefs_v1`. Never sync or back these up.
+- **Android autofill reads the vault, never writes it.** `DayflowAutofillService`
+  opens the vault file itself (`VaultReader.java`: same record format and bound
+  data as `lib/passwordVault.ts`; change both, the shared fixture
+  `autofill-vault.json` tests it). Saved logins wait encrypted in
+  `password-vault-autofill.v1` until `collectAutofillSaves()` moves them in.
+  A suggestion never carries a password: `AutofillActivity` asks for the
+  fingerprint or screen lock first. Match sites only with `AutofillTarget`
+  (full Public Suffix List, no https password on http), and believe the site
+  name only from browsers in `assets/trusted_browsers.json` (from Google's
+  `gstatic.com/gpm-passkeys-privileged-apps/apps.json`).
 - **Notification ids: tasks/habits use ids >= 0, document and maintenance
   reminders use ids < 0** (`lib/extraReminders.ts`). Each sync and cancel-all only
   touches its own range; keep it that way or one feature cancels the other's alarms.
+- **The leak check sends 5 hash characters, nothing else** (`lib/leakCheck.ts`,
+  Have I Been Pwned range API), and only when the user taps it. Results are keyed
+  by password, so keep them in memory: never store, sync or log them.
 - **System pickers background the app.** Wrap a file picker / save screen in
   `beginExternalActivity()` (`lib/externalActivity.ts`) so the app lock and the
   document vault do not lock mid-pick; the window is capped at 3 minutes.
+- **"Take photo" leaves an unencrypted file.** Android's camera writes to the app's
+  external `Pictures/` folder. After reading or cancelling, call
+  `clearCameraPhotos()` (`services/documentPhotos.ts`), as the document vault does.
 - **Record ids must be unique across all collections.** Tombstones and the
   server row key are the id alone.
 - **History is scored "as it was then".** Progress score, weekly report and

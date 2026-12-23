@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowLeft, ExternalLink, Eye, EyeOff, History, Pencil, Star, Trash2 } from 'lucide-react';
 import type { VaultEntry } from '../../lib/passwordVault';
+import { openableUrl } from '../../lib/vaultSites';
 import { formatShortDate } from '../../lib/dateFormat';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { cn } from '../../lib/cn';
-import { CopyButton, ItemAvatar, KIND_LABEL, kindOf, openableUrl, StrengthBadge, TotpCode } from './VaultParts';
+import { CopyButton, ItemAvatar, KIND_LABEL, kindOf, StrengthBadge, TotpCode } from './VaultParts';
 
 /** A revealed secret hides itself again after this long. */
 const REVEAL_MS = 30_000;
@@ -15,6 +16,7 @@ interface Props {
   entry: VaultEntry;
   busy: boolean;
   reused: boolean;
+  leaked: boolean;
   onBack: () => void;
   onEdit: () => void;
   onToggleFavorite: () => void;
@@ -53,7 +55,7 @@ function useReveal(): [string | undefined, (key: string | undefined) => void] {
   return [revealed, setRevealed];
 }
 
-export function VaultDetails({ entry, busy, reused, onBack, onEdit, onToggleFavorite, onTrash, onCopy }: Props) {
+export function VaultDetails({ entry, busy, reused, leaked, onBack, onEdit, onToggleFavorite, onTrash, onCopy }: Props) {
   const [revealed, setRevealed] = useReveal();
   const [showHistory, setShowHistory] = useState(false);
   const kind = kindOf(entry);
@@ -77,7 +79,7 @@ export function VaultDetails({ entry, busy, reused, onBack, onEdit, onToggleFavo
 
   return (
     <div className="space-y-3">
-      <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="size-4" /> All items</Button>
+      <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="size-4" /> Back</Button>
       <Card className="p-4">
         <div className="flex items-start gap-3">
           <ItemAvatar entry={entry} size="lg" />
@@ -104,6 +106,7 @@ export function VaultDetails({ entry, busy, reused, onBack, onEdit, onToggleFavo
           {(kind === 'login' || kind === 'wifi') && entry.password && secret('password', entry.password, 'Password', (
             <span className="ml-2 inline-flex gap-1">
               <StrengthBadge password={entry.password} />
+              {leaked && <span className="font-semibold text-rose-700 dark:text-rose-300">· leaked</span>}
               {reused && <span className="font-semibold text-amber-700 dark:text-amber-300">· reused</span>}
             </span>
           ))}

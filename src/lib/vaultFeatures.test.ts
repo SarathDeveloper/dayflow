@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { applyEntryEdit, checkVaultEntry, createVaultHeader, entryRowId, importVaultKey, openVaultRecord, sealVaultRecord, vaultKeyBytes } from './passwordVault';
 import type { VaultEntry } from './passwordVault';
-import { passwordStrength, vaultHealth } from './vaultHealth';
+import { passwordStrength, problemCount, vaultHealth } from './vaultHealth';
 import { decodeBase32, isValidTotp, parseTotp, totpCode } from './totp';
-import { importPasswordCsv, parseCsv } from './vaultImport';
+import { importPasswordCsv, newImports, parseCsv } from './vaultImport';
 
 const base: VaultEntry = { id: 'a', title: 'Site', website: '', username: 'me', password: 'Correct-Horse-Battery-9', notes: '' };
 const T1 = '2026-01-01T00:00:00.000Z';
@@ -68,7 +68,7 @@ describe('password health', () => {
     expect(passwordStrength('k#9Lq2!vZ8@wP4$mR7^t')).toBe('very-strong');
   });
 
-  it('finds weak, reused and old passwords and ignores trash, notes and cards', () => {
+  it('finds leaked, weak, reused and old passwords and ignores trash, notes and cards', () => {
     const now = Date.parse('2027-06-01T00:00:00.000Z');
     const entries: VaultEntry[] = [
       { ...base, id: '1', password: 'Shared-Strong-Pass-77' },
@@ -78,14 +78,16 @@ describe('password health', () => {
       { ...base, id: '5', kind: 'note', password: '' },
       { ...base, id: '6', password: 'Unique-Strong-Pass-88', passwordChangedAt: '2027-05-01T00:00:00.000Z' },
     ];
-    const health = vaultHealth(entries, now);
+    const health = vaultHealth(entries, new Map([['password', 9], ['Shared-Strong-Pass-77', 0]]), now);
     expect(health.checked).toBe(4);
     expect(health.weak).toEqual(['3']);
     expect(health.reused.sort()).toEqual(['1', '2']);
     expect(health.old).toEqual(['2']);
-    expect(health.score).toBeGreaterThan(0);
-    expect(health.score).toBeLessThan(100);
-    expect(vaultHealth([]).score).toBe(100);
+    expect(health.leaked).toEqual(['3']);
+    expect(health.unchecked).toBe(1);
+    // '3' is both leaked and weak: counted once. Old is not a problem by itself.
+    expect(problemCount(health)).toBe(3);
+    expect(problemCount(vaultHealth([]))).toBe(0);
   });
 });
 
@@ -136,6 +138,14 @@ describe('CSV import', () => {
     expect(result.entries[0]).toMatchObject({ category: 'Banking', favorite: true, totp: 'JBSWY3DPEHPK3PXP' });
     expect(result.entries[1]).toMatchObject({ kind: 'note', notes: 'abc def' });
     expect(result.skipped).toBe(1);
+  });
+
+  it('leaves out logins that are already in the vault', () => {
+    const saved = { ...base, website: 'https://site.example' };
+    const same = { ...saved, id: 'new', title: 'Renamed' };
+    const changed = { ...saved, id: 'changed', password: 'Another-Password-10' };
+    expect(newImports([saved], [same, changed, { ...changed, id: 'twice' }]).map((entry) => entry.id)).toEqual(['changed']);
+    expect(newImports([{ ...saved, trashedAt: T1 }], [same])).toHaveLength(1);
   });
 
   it('rejects other files', () => {

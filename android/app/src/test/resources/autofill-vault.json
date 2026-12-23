@@ -1,0 +1,33 @@
+{
+ "format": "dayflow-password-vault-local",
+ "version": 2,
+ "header": {
+  "vaultId": "C4X27CUmbMrE6sCQIp3dFw==",
+  "key": "u8vM4s1hOfEFrmKlTJy1584cjzMtoY3IF0ftPcfn+BQ=",
+  "updatedAt": "2026-12-01T10:00:00.000Z"
+ },
+ "entries": {
+  "vault-login-1": {
+   "nonce": "wR7eVsj5qHqeV9u4",
+   "ciphertext": "gpS9Bvrn9ngVAXqYQtTr9b2JyiRapuXZ+bknhNBdkVkb+GhwMYU7Bi8OmWOGZb161DIYYEumjzSqkU5hiP6rF9S1MqpwlXQSfXdvG4FaPX+N7QfRVfRdzMQtsHP56+B/vfC7SRlSfC+gonRs9nW/Fb/zsmh18qP1LGf6VFL4nLgzlUUG4j7T+G5gtRoXJA==",
+   "updatedAt": "2026-12-01T10:00:00.000Z"
+  },
+  "vault-login-2": {
+   "nonce": "9UeOfdbPVN4IChAW",
+   "ciphertext": "26DMfai4D50d01JxV9gn0RyrmPIRJRYq3FKoaLcC1hnijK9vJdVCPhebuy/l0u89BuwWXHPtX0t7MYn58+s4hCc3n0WQaeSb61KdZsxx0l6TWGSxu2ulG2ArO8gEkLFg0beBP5amOA/niotxh4BaKrDlC4Al/pRlqBNyofHlio4T9JU7t9EFvLdAi5sEEH4scXBUcI7uDYAGN43cj1wAcPQFUmNvU7yL7RTRoA==",
+   "updatedAt": "2026-12-01T10:00:00.000Z"
+  },
+  "vault-note-1": {
+   "nonce": "rZup4LUXXmEOlBH2",
+   "ciphertext": "s4wsTpk/OmkVSPt/kfo6jz3VNPRLeisTmCRAlyUryvSTx40+C3Y8b/cBHhn7sQH3fi72vqmEIxXc0fnnu4jJ7fZeSCSRL0Wpo8xNsHq0H0kub0Aw0HVoHGueeQ8lbZKDvRL7EimgjZh0e+h0K9x2MEyHYQ==",
+   "updatedAt": "2026-12-01T10:00:00.000Z"
+  }
+ },
+ "tombstones": {},
+ "dirty": [
+  "__vault",
+  "vault-login-1",
+  "vault-login-2",
+  "vault-note-1"
+ ]
+}

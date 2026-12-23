@@ -36,6 +36,8 @@ export interface DocumentVaultNativePlugin {
   /** System print dialog. Resolves once it is shown. */
   printFile(options: { handle: string; mimeType: string; jobName: string }): Promise<void>;
   discardFile(options: { handle: string }): Promise<void>;
+  /** Deletes the unencrypted photos the camera wrote for "Take photo". */
+  clearCaptures(): Promise<void>;
 }
 
 export type NativeFileAction =

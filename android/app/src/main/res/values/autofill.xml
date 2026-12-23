@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 9 and newer only: older versions do not say if a page is https. -->
+    <bool name="autofill_supported">false</bool>
+    <color name="autofill_surface">#FFFFFF</color>
+
+    <string name="autofill_search">Search Dayflow</string>
+    <string name="autofill_search_hint">Search passwords</string>
+    <string name="autofill_no_results">No passwords found</string>
+    <string name="autofill_unlock_title">Fill your password</string>
+    <string name="autofill_choose">Choose a login for %1$s</string>
+    <string name="autofill_confirm_title">Use it on %1$s?</string>
+    <string name="autofill_confirm_app">Dayflow will suggest this login in %1$s from now on. Continue only if you trust the app.</string>
+    <string name="autofill_confirm_site">“%1$s” was saved for a different site, not %2$s. A fake site could steal this password.</string>
+    <string name="autofill_confirm_yes">Fill anyway</string>
+    <string name="autofill_no_lock">Set a screen lock on this phone to fill passwords.</string>
+    <string name="autofill_no_vault">Open Dayflow to check this login.</string>
+    <string name="autofill_save_failed">Could not save the password in Dayflow.</string>
+
+    <style name="AppTheme.Autofill" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+</resources>
