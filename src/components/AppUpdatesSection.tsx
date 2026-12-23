@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { DownloadCloud, RefreshCw } from 'lucide-react';
+import { RotateCw, Smartphone } from 'lucide-react';
 import { isReleaseVersion } from '../lib/appUpdate';
 import { checkForUpdates, getUpdateStatus, restartIntoUpdate, type UpdateStatus } from '../services/appUpdater';
 import { offerApkUpdate } from '../hooks/useAppUpdates';
+import { SettingRow, SettingsGroup } from './ui/SettingsList';
 
 /** "20261114.1842-477f216" -> "14 Nov 2026, 18:42 UTC". */
 function describeVersion(version: string): string {
@@ -62,41 +63,16 @@ export const AppUpdatesSection: React.FC = () => {
     }
   };
 
+  const version = status
+    ? `Version ${status.versionName} (build ${status.nativeBuild}), app code ${describeVersion(status.webVersion)}`
+    : undefined;
+
   return (
-    <div className="space-y-2 bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-      <h3 className="font-bold text-slate-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
-        <DownloadCloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-        <span>App updates</span>
-      </h3>
-      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-        Updates download in the background and apply when you reopen Dayflow.
-      </p>
-      {status && (
-        <p className="text-[11px] text-slate-600 dark:text-slate-300">
-          Version {status.versionName} (build {status.nativeBuild}) · app code {describeVersion(status.webVersion)}
-        </p>
+    <SettingsGroup title="About" note="Updates download in the background and apply when you reopen Dayflow.">
+      <SettingRow icon={Smartphone} label="App updates" description={message || version} action="Check" busy={busy} disabled={busy} onClick={() => void check()} />
+      {status?.pendingVersion && (
+        <SettingRow icon={RotateCw} label="Restart to update" description="An update is ready" onClick={() => void restartIntoUpdate()} />
       )}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => void check()}
-          disabled={busy}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 font-semibold disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-          Check for updates
-        </button>
-        {status?.pendingVersion && (
-          <button
-            type="button"
-            onClick={() => void restartIntoUpdate()}
-            className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
-          >
-            Restart to update
-          </button>
-        )}
-      </div>
-      {message && <p className="text-[11px] text-slate-600 dark:text-slate-300">{message}</p>}
-    </div>
+    </SettingsGroup>
   );
 };

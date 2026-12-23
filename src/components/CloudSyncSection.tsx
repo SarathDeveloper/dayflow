@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, CloudOff, Loader2, LogOut, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
-import { Button } from './ui/Button';
+import { AlertTriangle, Check, CheckCircle2, CloudDownload, CloudOff, Loader2, LogOut, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import { showConfirm } from './ui/AppDialog';
+import { SettingRow, SettingsGroup } from './ui/SettingsList';
 import { cn } from '../lib/cn';
 import type { CloudSyncApi } from '../hooks/useCloudSync';
 import type { CloudCheckStep } from '../services/cloudSyncService';
@@ -22,9 +22,42 @@ function formatRelative(iso: string | null): string {
   return `Synced ${Math.round(hours / 24)} d ago`;
 }
 
+/** Who is signed in and whether their data is synced: the card at the top of Settings. */
+export const AccountSummary: React.FC<CloudSyncSectionProps> = ({ sync }) => {
+  const { status, account, lastSyncedAt, error, configured } = sync;
+  const failed = status === 'error';
+  const StatusIcon = status === 'syncing' ? Loader2 : failed ? AlertTriangle : Check;
+  const line = !configured
+    ? 'Sync is off. Data stays here.'
+    : status === 'syncing' ? 'Syncing…'
+    : failed ? error ?? 'Last sync failed.'
+    : formatRelative(lastSyncedAt);
+  return (
+    <>
+      <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-indigo-600 text-[17px] font-semibold text-white">
+        {account ? account.email.charAt(0).toUpperCase() : <CloudOff className="size-5" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[15px] leading-5 font-semibold text-slate-900 dark:text-slate-100">{account?.email ?? 'This device only'}</span>
+        <span
+          className={cn(
+            'mt-0.5 flex items-start gap-1.5 text-[13px] leading-[1.125rem]',
+            !configured || !account ? 'text-slate-600 dark:text-slate-400'
+              : failed ? 'text-amber-800 dark:text-amber-300'
+              : 'text-emerald-800 dark:text-emerald-300',
+          )}
+        >
+          {configured && account && <StatusIcon aria-hidden="true" className={cn('mt-0.5 size-3.5 shrink-0', status === 'syncing' && 'animate-spin')} />}
+          <span className="min-w-0 wrap-break-word">{line}</span>
+        </span>
+      </span>
+    </>
+  );
+};
+
 /** Account and sync controls. Sign-in itself happens on the login screen before the app opens. */
 export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({ sync }) => {
-  const { status, account, lastSyncedAt, error, configured } = sync;
+  const { status, account, configured } = sync;
   const isBusy = status === 'syncing';
   const [checking, setChecking] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -46,121 +79,62 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({ sync }) => {
     }
   };
 
-  const statusLine = (() => {
-    if (!configured) return 'Cloud sync is not configured for this build. Data stays on this device.';
-    if (status === 'syncing') return 'Syncing…';
-    if (status === 'error') return error ?? 'Last sync failed.';
-    return formatRelative(lastSyncedAt);
-  })();
+  const restore = async () => {
+    const confirmed = await showConfirm({
+      title: 'Restore from the cloud?',
+      message: 'This device is replaced with the cloud copy. Unsynced changes are lost.',
+      tone: 'warning',
+      confirmLabel: 'Restore',
+    });
+    if (confirmed) void sync.restoreFromCloud();
+  };
+
+  const signOut = async () => {
+    const confirmed = await showConfirm({
+      title: 'Sign out of Dayflow?',
+      message: 'Your data stays on this device. You need to sign in again to use the app.',
+      confirmLabel: 'Sign out',
+    });
+    if (!confirmed) return;
+    setSigningOut(true);
+    void sync.disconnect().finally(() => setSigningOut(false));
+  };
 
   return (
-    <div className="space-y-3 bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-      <div className="flex items-start justify-between gap-2">
-        <h3 className="font-bold text-slate-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
-          {account ? (
-            <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          ) : (
-            <CloudOff className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-          )}
-          <span>Account & Sync</span>
-        </h3>
-        {account && (
-          <span
-            className={cn(
-              'text-[10px] font-bold px-2 py-0.5 rounded-full border',
-              status === 'error'
-                ? 'bg-amber-100 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-                : 'bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
-            )}
-          >
-            {status === 'error' ? 'Not synced' : 'Synced'}
-          </span>
-        )}
+    <>
+      <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+        <AccountSummary sync={sync} />
       </div>
 
-      {account && (
-        <div className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span className="truncate">Signed in as {account.email}</span>
-        </div>
-      )}
-
-      <p className={cn('text-[11px] leading-relaxed', status === 'error' ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400')}>
-        {statusLine}
-      </p>
-
       {configured && account && (
-        <div className="flex flex-wrap gap-2 pt-1">
-          <Button size="sm" variant="secondary" onClick={() => void sync.syncNow()} disabled={isBusy || signingOut}>
-            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>Sync now</span>
-          </Button>
+        <>
+          <SettingsGroup title="Sync" note="Synced to your account, with a full offline copy here.">
+            <SettingRow icon={RefreshCw} label="Sync now" busy={isBusy} disabled={isBusy || signingOut} onClick={() => void sync.syncNow()} />
+            <SettingRow icon={ShieldCheck} label="Test connection" busy={checking} disabled={isBusy || checking || signingOut} onClick={() => void runCheck()} />
+            {checks && (
+              <ul aria-label="Connection test results" className="space-y-2 px-3.5 py-3">
+                {checks.map((check, index) => (
+                  <li key={`${check.step}-${index}`} className="flex items-start gap-2 text-[13px] leading-[1.125rem]">
+                    {check.ok ? (
+                      <CheckCircle2 role="img" aria-label="Passed" className="size-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                    ) : (
+                      <XCircle role="img" aria-label="Failed" className="size-4 shrink-0 text-rose-700 dark:text-rose-400" />
+                    )}
+                    <span className="min-w-0 wrap-break-word text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">{check.step}:</span> {check.message}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <SettingRow icon={CloudDownload} label="Restore from cloud" description="Replaces the data on this device" arrow disabled={isBusy || signingOut} onClick={() => void restore()} />
+          </SettingsGroup>
 
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={async () => {
-              const confirmed = await showConfirm({
-                title: 'Restore from the cloud?',
-                message: 'This device is replaced with the cloud copy. Unsynced changes are lost.',
-                tone: 'warning',
-                confirmLabel: 'Restore',
-              });
-              if (confirmed) void sync.restoreFromCloud();
-            }}
-            disabled={isBusy || signingOut}
-          >
-            <span>Restore from cloud</span>
-          </Button>
-
-          <Button size="sm" variant="ghost" onClick={() => void runCheck()} disabled={isBusy || checking || signingOut}>
-            {checking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-            <span>Test connection</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={signingOut}
-            onClick={async () => {
-              const confirmed = await showConfirm({
-                title: 'Sign out of Dayflow?',
-                message: 'Your data stays on this device. You need to sign in again to use the app.',
-                confirmLabel: 'Sign out',
-              });
-              if (!confirmed) return;
-              setSigningOut(true);
-              void sync.disconnect().finally(() => setSigningOut(false));
-            }}
-          >
-            {signingOut ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
-            <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
-          </Button>
-        </div>
+          <SettingsGroup>
+            <SettingRow icon={LogOut} label={signingOut ? 'Signing out…' : 'Sign out'} danger busy={signingOut} disabled={signingOut} onClick={() => void signOut()} />
+          </SettingsGroup>
+        </>
       )}
-
-      {checks && (
-        <ul className="space-y-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
-          {checks.map((check, index) => (
-            <li key={`${check.step}-${index}`} className="flex items-start gap-1.5 text-[11px]">
-              {check.ok ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-px" />
-              ) : (
-                <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-px" />
-              )}
-              <span className="text-slate-600 dark:text-slate-300 break-words">
-                <span className="font-semibold text-slate-800 dark:text-slate-200">{check.step}:</span> {check.message}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {configured && (
-        <p className="text-[10px] text-slate-400 dark:text-slate-500 leading-relaxed">
-          Synced to your account, with a full offline copy here.
-        </p>
-      )}
-    </div>
+    </>
   );
 };

@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Bell, Moon, Sun, Download, Upload, RotateCcw, Folder, Settings2 } from 'lucide-react';
+import {
+  ArrowLeft, Bell, CalendarClock, Check, ChevronRight, Cloud, Download, Folder, FolderX, HardDrive, LockKeyhole, Moon, RotateCcw, SlidersHorizontal, Sun, Upload, X,
+} from 'lucide-react';
 import { NotificationSettings } from '../types';
 import { setAppLockEnabled } from '../lib/appLock';
+import { cn } from '../lib/cn';
+import { pushBackHandler } from '../lib/overlayBack';
 import { isNativeAndroid } from '../lib/platform';
 import {
   forgetAppLockCredential,
@@ -12,23 +16,34 @@ import {
 } from '../services/appLock';
 import { storedAccount } from '../services/cloudSyncService';
 import { isAppUpdaterAvailable } from '../services/appUpdater';
+import { showConfirm } from './ui/AppDialog';
+import { SettingRow, SettingRowContent, settingRowClass, SettingsGroup } from './ui/SettingsList';
 import { SettingSwitch } from './ui/SettingSwitch';
 import { AppUpdatesSection } from './AppUpdatesSection';
-import { CloudSyncSection } from './CloudSyncSection';
-import { ProgressSettingsSection } from './ProgressSettingsSection';
+import { AccountSummary, CloudSyncSection } from './CloudSyncSection';
+import { planningSummary, ProgressSettingsSection } from './ProgressSettingsSection';
 import type { CloudSyncApi } from '../hooks/useCloudSync';
 
-const categories = [
-  { id: 'general', label: 'General' },
-  { id: 'alerts', label: 'Alerts' },
-  { id: 'planning', label: 'Planning' },
-  { id: 'data', label: 'Data' },
+/**
+ * On a computer these are the side menu. On a phone `general` is the first
+ * screen, a list that also links to the others.
+ */
+const pages = [
+  { id: 'general', label: 'General', icon: SlidersHorizontal },
+  { id: 'planning', label: 'Planning', icon: CalendarClock },
+  { id: 'account', label: 'Account and sync', icon: Cloud },
+  { id: 'backup', label: 'Backup', icon: HardDrive },
 ] as const;
+type PageId = (typeof pages)[number]['id'];
 
-const sectionTitle = 'text-sm font-semibold text-slate-900 dark:text-slate-100';
-const helpText = 'text-xs leading-relaxed text-slate-600 dark:text-slate-400';
-const divider = 'border-t border-slate-200 dark:border-slate-800 pt-4';
-const field = 'min-h-10 w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100';
+/** Matches the `md:` classes below, where the side menu shows. */
+const hasSideMenu = () => window.matchMedia('(min-width: 48rem)').matches;
+
+const iconButton = 'grid size-11 shrink-0 place-items-center rounded-xl text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white';
+
+function savedAt(iso: string): string {
+  return `Last saved ${new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`;
+}
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -70,7 +85,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   cloudSync,
   onOpenNotifications,
 }) => {
-  const [category, setCategory] = useState<(typeof categories)[number]['id']>('general');
+  const [page, setPage] = useState<PageId>('general');
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [appLockOn, setAppLockOn] = useState(() => isAppLockActive());
@@ -81,7 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
-      setCategory('general');
+      setPage('general');
       return;
     }
     setAppLockOn(isAppLockActive());
@@ -103,7 +120,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   }, [isOpen]);
 
+  // Android Back leaves a page before it closes Settings.
+  useEffect(() => {
+    if (!isOpen || page === 'general') return;
+    return pushBackHandler(() => setPage('general'));
+  }, [isOpen, page]);
+
+  // The row that opened a page is gone once it shows: keep the focus in the dialog.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+    if (!panelRef.current?.contains(document.activeElement)) titleRef.current?.focus();
+  }, [isOpen, page]);
+
   if (!isOpen) return null;
+
+  const resetAll = async () => {
+    const confirmed = await showConfirm({
+      title: 'Delete everything?',
+      message: 'Tasks, money, diary, habits, goals and alarms are deleted here and on your synced devices. Export a backup first: this cannot be undone.',
+      tone: 'danger',
+      confirmLabel: 'Delete everything',
+    });
+    if (confirmed) onResetTasks();
+  };
 
   const toggleAppLock = async () => {
     if (appLockBusy) return;
@@ -129,16 +169,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const title = pages.find(({ id }) => id === page)?.label;
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center p-0 sm:p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm sm:p-4 dark:bg-slate-950/80">
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="settings-title"
+        aria-label="Settings"
         onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
           if (event.key === 'Escape' && !event.defaultPrevented) {
             event.preventDefault();
-            onClose();
+            if (page !== 'general' && !hasSideMenu()) setPage('general');
+            else onClose();
           }
           if (event.key !== 'Tab') return;
           const panel: HTMLDivElement = event.currentTarget;
@@ -155,212 +199,180 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             first?.focus();
           }
         }}
-        className="flex h-[min(34rem,94dvh)] w-full min-w-0 max-w-lg flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl animate-in fade-in sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+        className="flex h-dvh w-full min-w-0 scheme-light overflow-hidden bg-slate-50 text-slate-900 shadow-2xl animate-in fade-in sm:h-[min(42rem,94dvh)] sm:max-w-lg sm:rounded-2xl sm:border sm:border-slate-200 md:max-w-4xl dark:scheme-dark dark:bg-slate-950 dark:text-slate-100 dark:sm:border-slate-800"
       >
-        <header className="shrink-0 px-4 pt-4 sm:px-6">
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="settings-title" className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
-              <Settings2 aria-hidden="true" className="size-5 text-indigo-600 dark:text-indigo-400" />
-              Settings
-            </h2>
-            <button
-              ref={closeRef}
-              type="button"
-              aria-label="Close settings"
-              onClick={onClose}
-              className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-            >
-              <X aria-hidden="true" className="size-5" />
-            </button>
-          </div>
-
-          <nav aria-label="Settings categories" className="mt-2 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-950/60">
-            {categories.map(({ id, label }) => (
+        <aside className="hidden w-60 shrink-0 flex-col gap-4 border-r border-slate-200 bg-white px-3.5 py-6 md:flex dark:border-slate-800 dark:bg-slate-900">
+          <p className="px-3 text-[22px] leading-7 font-bold tracking-tight">Settings</p>
+          <nav aria-label="Settings pages" className="flex flex-col gap-1">
+            {pages.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
-                aria-pressed={category === id}
-                onClick={() => {
-                  if (category === id) return;
-                  setCategory(id);
-                  if (contentRef.current) contentRef.current.scrollTop = 0;
-                }}
-                className={`min-h-10 min-w-0 rounded-lg px-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-500 sm:text-sm ${
-                  category === id
-                    ? 'bg-white text-indigo-700 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
+                aria-current={page === id ? 'page' : undefined}
+                onClick={() => setPage(id)}
+                className={cn(
+                  'flex min-h-11 items-center gap-2.5 rounded-[10px] px-3 text-left text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-500',
+                  page === id
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                )}
               >
+                <Icon aria-hidden="true" className="size-4.5 shrink-0" />
                 {label}
               </button>
             ))}
           </nav>
-        </header>
+        </aside>
 
-        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] text-xs sm:px-6">
-          <div hidden={category !== 'general'} className="space-y-5">
-            <section className="space-y-3">
-              <h3 className={sectionTitle}>Appearance</h3>
-              <div role="group" aria-label="Color theme" className="grid grid-cols-2 gap-2">
-                {([
-                  { value: 'light', label: 'Light', icon: Sun },
-                  { value: 'dark', label: 'Dark', icon: Moon },
-                ] as const).map(({ value, label, icon: Icon }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={theme === value}
-                    onClick={() => { if (theme !== value) onToggleTheme(); }}
-                    className={`flex min-h-11 items-center justify-center gap-2 rounded-lg border px-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-indigo-500 ${
-                      theme === value
-                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <Icon aria-hidden="true" className="size-4" />
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {(appLockSupported || appLockOn) && (
-              <section aria-label="App lock" className="border-t border-slate-200 pt-2 dark:border-slate-800">
-                <SettingSwitch label="App lock" checked={appLockOn} disabled={appLockBusy} onChange={() => void toggleAppLock()} />
-                <p className={helpText}>Use your fingerprint, face unlock, or PIN to open Dayflow.</p>
-                {!isNativeAndroid() && (
-                  <details className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                    <summary className="w-fit cursor-pointer rounded py-1 font-medium text-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-300">How app lock works</summary>
-                    <p className="mt-2 leading-relaxed">
-                      Locks after 1 minute away. Your account password also unlocks it.
-                      It blocks access but doesn't encrypt data in this browser.
-                    </p>
-                  </details>
-                )}
-                {appLockOn && !appLockSupported && (
-                  <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-                    This device lost its fingerprint, face or PIN unlock. Set one up again, or turn the lock off.
-                  </p>
-                )}
-                {appLockError && <p role="alert" className="mt-2 text-xs text-rose-700 dark:text-rose-300">{appLockError}</p>}
-              </section>
-            )}
-
-            {isAppUpdaterAvailable() && <AppUpdatesSection />}
-          </div>
-
-          {category === 'alerts' && (
-            <section aria-labelledby="settings-alerts" className="space-y-3">
-              <h3 id="settings-alerts" className={sectionTitle}>Notifications</h3>
-              <p className={helpText}>
-                Sounds, quiet hours and alarm songs are on the Notifications page.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenNotifications}
-                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 text-sm font-semibold text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
-              >
-                <Bell aria-hidden="true" className="size-4" />
-                Open Notifications
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex shrink-0 items-center gap-1 px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-2 md:px-10 md:pt-4">
+            {page !== 'general' && (
+              <button type="button" aria-label="Back to settings" onClick={() => setPage('general')} className={cn(iconButton, '-ml-2.5 md:hidden')}>
+                <ArrowLeft aria-hidden="true" className="size-5.5" />
               </button>
-            </section>
-          )}
+            )}
+            <h2 ref={titleRef} tabIndex={-1} className={cn('min-w-0 flex-1 truncate font-bold tracking-tight outline-none md:text-xl', page === 'general' ? 'text-[26px]' : 'text-xl')}>
+              {page === 'general' ? (
+                <>
+                  <span className="md:hidden">Settings</span>
+                  <span className="hidden md:inline">General</span>
+                </>
+              ) : title}
+            </h2>
+            <button ref={closeRef} type="button" aria-label="Close settings" onClick={onClose} className={cn(iconButton, '-mr-2.5 md:-mr-6')}>
+              <X aria-hidden="true" className="size-5.5" />
+            </button>
+          </header>
 
-          <div hidden={category !== 'planning'}>
-            <ProgressSettingsSection settings={settings} onUpdateSettings={onUpdateSettings} />
-          </div>
-
-          <div hidden={category !== 'data'} className="space-y-5">
-            <CloudSyncSection sync={cloudSync} />
-
-            {/* Backup & Data Controls */}
-            <div className={`space-y-3 ${divider}`}>
-              <h3 className={sectionTitle}>Backup & recovery</h3>
-              <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                Includes tasks, diary, habits, goals, money and alarms. Not alarm songs.
-              </p>
-              {backupFolderSupported && (
-                <div className="space-y-2">
-                  <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                    Leaving the app replaces dayflow-backup.json in that folder.
-                  </p>
-                  {backupFolderName ? (
-                    <>
-                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                        <Folder className="w-3.5 h-3.5" />
-                        <span>{backupFolderName}</span>
-                      </p>
-                      {backupLastSavedAt && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Last saved {new Date(backupLastSavedAt).toLocaleString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            hour: 'numeric',
-                            minute: '2-digit',
-                          })}
-                        </p>
-                      )}
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          onClick={onChooseBackupFolder}
-                          className="py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold transition-colors"
-                        >
-                          Change folder
-                        </button>
-                        <button
-                          onClick={onStopBackupFolder}
-                          className="py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold transition-colors"
-                        >
-                          Stop automatic backup
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <button
-                      onClick={onChooseBackupFolder}
-                      className="w-full py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <Folder className="w-3.5 h-3.5" />
-                      <span>Choose folder</span>
-                    </button>
-                  )}
-                  {backupFolderError && (
-                    <p className="text-[11px] text-rose-600 dark:text-rose-300">{backupFolderError}</p>
-                  )}
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-2">
+          <div ref={contentRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] md:px-10">
+            {page === 'general' && (
+              <>
                 <button
-                  onClick={onExportData}
-                  className="py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  type="button"
+                  onClick={() => setPage('account')}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-500 md:hidden dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/60"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export JSON</span>
+                  <AccountSummary sync={cloudSync} />
+                  <ChevronRight aria-hidden="true" className="size-4.5 shrink-0 text-slate-500 dark:text-slate-400" />
                 </button>
 
-                <label className="py-2 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors focus-within:outline-2 focus-within:outline-indigo-500">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Import JSON</span>
-                  <input
-                    type="file"
-                    accept="application/json,.json,text/plain"
-                    onChange={onImportData}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
+                <section>
+                  <h3 className="mb-2 px-1 text-[13px] font-semibold text-slate-600 dark:text-slate-400">Appearance</h3>
+                  <div role="group" aria-label="Color theme" className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-2 md:gap-3 md:border-0 md:bg-transparent md:p-0 dark:border-slate-800 dark:bg-slate-900 md:dark:bg-transparent">
+                    {([
+                      { value: 'light', label: 'Light', icon: Sun },
+                      { value: 'dark', label: 'Dark', icon: Moon },
+                    ] as const).map(({ value, label, icon: Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={theme === value}
+                        onClick={() => { if (theme !== value) onToggleTheme(); }}
+                        className={cn(
+                          'min-h-11 rounded-[10px] text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 md:rounded-2xl md:border-2 md:bg-white md:p-2 md:text-slate-900 md:dark:bg-slate-900 md:dark:text-slate-100',
+                          theme === value
+                            ? 'bg-indigo-600 text-white md:border-indigo-600 md:dark:border-indigo-400'
+                            : 'text-slate-600 hover:bg-slate-100 md:border-slate-200 md:hover:border-slate-300 dark:text-slate-400 dark:hover:bg-slate-800 md:dark:border-slate-800 md:dark:hover:border-slate-700',
+                        )}
+                      >
+                        <ThemePreview theme={value} />
+                        <span className="flex items-center justify-center gap-2 md:min-h-6 md:justify-between md:px-1">
+                          <Icon aria-hidden="true" className="size-4.5 md:hidden" />
+                          {label}
+                          {theme === value && <Check aria-hidden="true" className="hidden size-4.5 text-indigo-600 md:block dark:text-indigo-300" />}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
 
-              <button
-                onClick={onResetTasks}
-                className="w-full mt-2 py-2 px-3 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300 font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset to Sample Tasks</span>
-              </button>
-            </div>
+                <SettingsGroup title={appLockSupported || appLockOn ? 'Security and alerts' : 'Alerts'}>
+                  {(appLockSupported || appLockOn) && (
+                    <div className="px-3.5 py-1.5">
+                      <SettingSwitch icon={LockKeyhole} label="App lock" description="Fingerprint, face or PIN opens Dayflow" checked={appLockOn} disabled={appLockBusy} onChange={() => void toggleAppLock()} />
+                      {!isNativeAndroid() && (
+                        <details className="pl-12 text-[13px] text-slate-600 dark:text-slate-400">
+                          <summary className="w-fit cursor-pointer rounded py-1 font-medium text-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-300">How it works</summary>
+                          <p className="mt-1 pb-1.5 leading-relaxed">
+                            Locks after 1 minute away. Your account password also unlocks it.
+                            It blocks access but doesn't encrypt data in this browser.
+                          </p>
+                        </details>
+                      )}
+                      {appLockOn && !appLockSupported && (
+                        <p className="py-1 pl-12 text-[13px] text-amber-800 dark:text-amber-300">
+                          This device lost its fingerprint, face or PIN unlock. Set one up again, or turn the lock off.
+                        </p>
+                      )}
+                      {appLockError && <p role="alert" className="py-1 pl-12 text-[13px] text-rose-700 dark:text-rose-300">{appLockError}</p>}
+                    </div>
+                  )}
+                  <SettingRow icon={Bell} label="Notifications" description="Sounds, quiet hours, alarm songs" arrow onClick={onOpenNotifications} />
+                </SettingsGroup>
+
+                <SettingsGroup title="Planning and data" className="md:hidden">
+                  <SettingRow icon={CalendarClock} label="Planning" description={planningSummary(settings)} arrow onClick={() => setPage('planning')} />
+                  <SettingRow
+                    icon={HardDrive}
+                    label="Backup"
+                    description={backupFolderError || (backupFolderName && backupLastSavedAt ? savedAt(backupLastSavedAt) : 'Export or import your data')}
+                    arrow
+                    onClick={() => setPage('backup')}
+                  />
+                </SettingsGroup>
+
+                {isAppUpdaterAvailable() && <AppUpdatesSection />}
+              </>
+            )}
+
+            {page === 'planning' && <ProgressSettingsSection settings={settings} onUpdateSettings={onUpdateSettings} />}
+
+            {page === 'account' && <CloudSyncSection sync={cloudSync} />}
+
+            {page === 'backup' && (
+              <>
+                {backupFolderSupported && (
+                  <SettingsGroup title="Automatic backup" note="Leaving the app replaces dayflow-backup.json in that folder.">
+                    {backupFolderName ? (
+                      <>
+                        <SettingRow icon={Folder} label={backupFolderName} description={backupLastSavedAt ? savedAt(backupLastSavedAt) : undefined} action="Change" onClick={onChooseBackupFolder} />
+                        <SettingRow icon={FolderX} label="Stop automatic backup" onClick={onStopBackupFolder} />
+                      </>
+                    ) : (
+                      <SettingRow icon={Folder} label="Choose folder" description="Save a copy each time you leave" arrow onClick={onChooseBackupFolder} />
+                    )}
+                    {backupFolderError && <p role="alert" className="px-3.5 py-2.5 text-[13px] text-rose-700 dark:text-rose-300">{backupFolderError}</p>}
+                  </SettingsGroup>
+                )}
+
+                <SettingsGroup title="Backup file" note="Includes tasks, diary, habits, goals, money and alarms. Not alarm songs.">
+                  <SettingRow icon={Download} label="Export" description="Save a copy of your data" onClick={onExportData} />
+                  <label className={cn(settingRowClass, 'cursor-pointer focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-indigo-500')}>
+                    <SettingRowContent icon={Upload} label="Import" description="Load a saved copy" />
+                    <input type="file" accept="application/json,.json,text/plain" onChange={onImportData} className="sr-only" />
+                  </label>
+                </SettingsGroup>
+
+                <SettingsGroup title="Start over">
+                  <SettingRow icon={RotateCcw} label="Delete everything" description="Clears all data and adds sample tasks" danger arrow onClick={() => void resetAll()} />
+                </SettingsGroup>
+              </>
+            )}
           </div>
         </div>
       </div>
     </div>
+  );
+};
+
+/** A tiny picture of the app in one theme (the side-menu layout only). */
+const ThemePreview: React.FC<{ theme: 'light' | 'dark' }> = ({ theme }) => {
+  const dark = theme === 'dark';
+  return (
+    <span aria-hidden="true" className={cn('mb-2 hidden flex-col gap-2 rounded-lg border p-3 md:flex', dark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50')}>
+      <span className={cn('h-1.5 w-2/5 rounded-full', dark ? 'bg-slate-100' : 'bg-slate-900')} />
+      <span className={cn('h-4 rounded border', dark ? 'border-slate-700 bg-slate-900' : 'border-slate-200 bg-white')} />
+      <span className="h-3 w-1/2 rounded bg-indigo-600" />
+    </span>
   );
 };

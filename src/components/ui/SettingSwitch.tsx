@@ -1,7 +1,11 @@
 import React from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { SettingIcon } from './SettingsList';
 
 /** A labelled on/off switch row (44px touch target), used by Settings and the Notifications page. */
-export function SettingSwitch({ label, description, checked, disabled, onChange }: {
+export function SettingSwitch({ icon, label, description, checked, disabled, onChange }: {
+  /** Set for a row of a Settings group. */
+  icon?: LucideIcon;
   label: string;
   /** Optional line under the label. */
   description?: string;
@@ -11,7 +15,8 @@ export function SettingSwitch({ label, description, checked, disabled, onChange 
 }) {
   return (
     <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 py-1 text-sm font-medium has-disabled:cursor-default has-disabled:opacity-60">
-      <span className="min-w-0">
+      {icon && <SettingIcon icon={icon} />}
+      <span className="min-w-0 flex-1">
         <span className="block">{label}</span>
         {description && (
           <span className="block text-xs font-normal leading-snug text-slate-500 dark:text-slate-400">{description}</span>

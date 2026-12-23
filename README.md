@@ -283,7 +283,7 @@ and works offline.
 
 ### Cloud sync troubleshooting
 
-Settings -> Account & Sync -> **Test connection** checks setup, account and
+Settings -> Account and sync -> **Test connection** checks setup, account and
 database access, and names the step that fails.
 
 | Symptom | Cause |
